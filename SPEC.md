@@ -65,6 +65,7 @@ type Config struct {
     Generate func(ctx context.Context, prompt string) (string, error)
     Embed    func(ctx context.Context, texts []string) ([][]float32, error)
     ModelID  string
+    Dims     int
     Decide   func(ctx context.Context, next Episode, candidates []Episode) (string, error)
 }
 
@@ -73,10 +74,10 @@ func (b *Bank) Record(ctx context.Context, stream string, messages []Message) er
 func (b *Bank) Recall(ctx context.Context, query string, limit int) ([]Episode, error)
 ```
 
-- **Open** binds a stable, tenant-qualified bank name. The caller manages the store lifetime. Require Generate, Embed and a versioned embedding ModelID. Memo owns prompts, structured response parsing and validation. Embed preserves input order and returns one finite, nonzero vector per text with a consistent dimension.
+- **Open** binds a stable, tenant-qualified bank name. The caller manages the store lifetime. Require Generate, Embed and a versioned embedding ModelID plus a positive Dims value. Memo owns prompts, structured response parsing and validation. Embed preserves input order and returns one finite, nonzero vector per text with a consistent dimension.
 - **Record** accepts one bounded page of authorized messages from one stream, usually a chat. IDs are opaque, stable and unique within the bank. Namespace them with the stream when upstream IDs are local. Use immutable revisions for edits. Timestamps carry chronology, never identity. Speaker distinguishes people, the agent and verified tool outcomes. Empty input is a successful no-op.
 - **Recall** returns at most limit distinct episodes in relevance order, with owned copies of their source IDs. A blank query or nonpositive limit is invalid. An empty bank returns zero results. Propagate cancellation, storage and model failures so the host can distinguish them from no matches.
-- **Decide** is optional. It returns a supplied candidate ID to extend or an empty string to create. A Jev adapter can map its uncertainty branch to create. With no adapter, use Generate for the same choice. To disable merging, supply a function that always returns an empty string. An invalid ID or provider error fails the batch.
+- **Decide** is optional. It returns a supplied candidate ID to extend or an empty string to create. A Jev adapter can map its uncertainty branch to create. With no adapter, use Generate for the same choice. To disable merging, supply a function that always returns an empty string. An invalid ID or provider error stops the page. Earlier successful mutations remain durable.
 
 ### Cursor ownership and timing
 
@@ -105,28 +106,98 @@ For Noeti, wake the worker after inactivity, with a maximum pending age for cont
 4. **Find candidates.** Batch embed each cue joined to its narrative by a newline. Within this bank and stream, union the five nearest episode vectors with the two most recent episodes, deduplicate and include earlier changes from the same page. Use the current episode revisions. The initial same-stream restriction keeps recurring topics in separate chats distinct. Recall can still span streams within the bank.
 5. **Decide continuity.** Ask whether the group continues a particular activity. Offer an explicit new-episode choice. A follow-up, correction or delivery of the same report can extend it. Different reporting periods, unrelated deliverables, ambiguity or no candidates create a separate episode. Similarity only nominates candidates. For Jev, calibrate any acceptance threshold on held-out development examples. Never let model output select a bank or a source outside the candidate set.
 6. **Apply one decision.** Create a stable ID on first insertion. For extension, retain that ID, union source IDs in chronological order with an ID tie-break, and widen the interval. Keep dated group narratives as private fragments so regeneration uses the original fragments rather than repeatedly compressing the previous summary. Generate a new cue and narrative from those fragments and re-embed only the changed episode. If the full fragment set exceeds the configured input budget, create a continuation as a separate episode. Do not silently truncate older evidence.
-7. **Commit and publish.** Persist the changes and processed IDs, then publish the updated index view. On malformed output, allow one bounded repair attempt before returning an error. No failed generation may mark a message processed.
+7. **Save the episode.** Commit each group and its source IDs together using the retry protocol below. On malformed output, allow one bounded repair attempt before returning an error. No failed generation may mark a message processed.
 
 ## Storage and recovery
 
-Use [kelindar/table](https://github.com/kelindar/table) over S3 for durable records and [kelindar/search](https://github.com/kelindar/search) for a disposable exact cosine index. Vectors are derived from episode text. A cold rebuild must work from Table alone, even after all original messages vanish.
+**Each bank has one table. Each episode occupies one current row.** Use [Table](https://github.com/kelindar/table) for persistence and vector search. Memo keeps no page journal, separate vector index or transcript copy. The host’s durable history supplies retries. A page is a scheduling unit. Each episode mutation is independently visible and durable.
 
-**First implementation.** Serialize writers per bank, including across processes. Noeti routes writes to one owner per bank. On handoff, stop the old writer and refresh the table before accepting work. Table’s field-level merge rules alone cannot prevent two concurrent narrative rewrites. Independent banks may proceed in parallel. Never hold a Table scan or write callback open during inference.
+### Schema
 
-Use one immutable, versioned Table row per bounded page as the commit unit. Store the stream, logical batch ID, sequence, processed IDs and digests including ignored messages, and episode deltas in a text-encoded JSON payload. A delta carries the episode ID, revision, new source links and dated fragment, plus the new cue, narrative and interval. This design needs only a single-row mutation. Keep the insertion within Table’s size limit or return a size error and retry with a smaller page.
+Use `store.Open(ctx, name, schema)` with a stable, tenant-qualified identifier. Map the generated Table row ID directly to `Episode.ID`. The example uses 384 dimensions. Construct the declaration from the configured dimension in real code.
 
-- Wait for the Table receipt to confirm durability before returning success. On an ambiguous write, reconcile the pending commit against refreshed storage before allowing a new attempt. Deduplicate identical logical commits during replay. Conflicting revisions stop processing and surface an error.
-- Build the current episode view from committed rows in sequence order. Skip previously committed messages even if a retry changes page boundaries. Derive logical batch IDs from bank, stream and ordered new message IDs. A crash after commit and before cursor advancement must produce the same logical result on retry.
-- Publish a consistent snapshot of episodes and vectors. Key cached vectors by embedding model, dimension and embedded text digest. Reuse unchanged vectors on rebuild. If the index lacks in-place replacement, build a fresh index over cached vectors and swap it in. Reject stale revisions. Keep the previous complete snapshot during a rebuild and return an error if no usable snapshot exists.
-- A successful Record must be visible to subsequent Recall calls on the same handle. Separate readers converge after Table refresh and index catch-up. Measure cold rebuild time, retained history size and memory per active bank before adding snapshots or compaction. Evict inactive in-memory indexes so they do not defeat Table hibernation.
+```go
+schema := table.Schema{
+    "stream":     "TEXT",
+    "cue":        "TEXT",
+    "narrative":  "TEXT",
+    "started_at": "DATETIME",
+    "ended_at":   "DATETIME",
+    "sources":    "JSON",
+    "fragments":  "JSON",
+    "model_id":   "TEXT",
+    "embedding":  "VECTOR32(384)",
+}
+```
+
+- Store source ID, event timestamp and immutable input digest together in each source entry. Return only IDs in the public Sources slice. The digest covers stream, speaker, normalized timestamp and text using an unambiguous encoding. Fragments contain dated group narratives with their source IDs. Preserve earlier entries on extension.
+- Embed `cue + "\n" + narrative` before acquiring a write callback. Store the vector and the exact text used to compute it in the same mutation. Pass raw `[]float32` to Table for both writes and queries. This preserves batch embedding and avoids inference inside Table locks. Table also supports `WithEmbedder` for single-text calls.
+- A bank uses one versioned embedding model and dimension. Validate the schema and existing model IDs on open. Fail closed on mismatch, including a model change with the same dimension. For migration, pause writing, copy and re-embed the episodes into a new bank, verify coverage and switch readers and writer together. Remap any external row references. Start with VECTOR32 and benchmark VECTOR16 and VECTOR8 before reducing precision.
+
+### Retry protocol
+
+The invariant is that **each retained message ID belongs to exactly one episode in a bank**. The source list doubles as the durable record of work done. Table generates IDs on Insert and edits an existing visible row on Write. There is no caller-keyed upsert or transaction spanning a page.
+
+1. **Serialize by bank.** The host supplies one exclusive writer per bank across processes. Stop and drain the previous owner before handoff. After restart, recover the same writer’s WAL if enabled, wait for `store.Sync(ctx)`, then `episodes.Refresh(ctx)`. Refresh the bank before the first scan after a cold open. Do not start a competing writer when ownership or pending uploads remain unresolved. Table’s field merging cannot enforce source uniqueness.
+2. **Check replay before generation.** Use one `episodes.Each(ctx)` scan per page, retaining only matches for incoming IDs. Finish the scan before model calls or writes. For each matching digest, skip that message. A changed digest or two rows claiming the same ID is an integrity error. If all IDs are accounted for, succeed immediately. This scan trades CPU for a simpler recovery path. Benchmark it before introducing an auxiliary lookup.
+3. **Process groups sequentially.** Partition only the remaining messages. For each group, look up candidates, decide and prepare the complete new values. Use `episodes.Insert(ctx, edit)` for a new episode or `episodes.Write(ctx, id, edit)` to extend one. Inside edit, verify the target stream and expected source list on extension, set all changed fields and propagate every Set error. A mismatch aborts and requires a fresh read. Wait for `receipt.Wait()` before proceeding to the next group.
+4. **Acknowledge last.** Return success only after every retained group is durable. Only then may the host advance the stream cursor. Keep the unacknowledged input replayable. Ignored messages create no row. They may be classified again on retry until the cursor advances. The guarantee covers retained IDs, not exactly-once model calls or identical grouping after re-batching.
+
+| Failure | Recovery |
+|---|---|
+| Invalid model response or failed embedding | Stop before mutating that group. Retry valid remaining input after fixing or backing off. |
+| Admission rejected with `table.ErrBackpressure` | Drain via Sync, back off with jitter and retry from the old cursor. Surface permanent validation errors. |
+| Wait canceled or timed out after admission | An accepted upload can still finish. Block new writes to that bank, Sync with a fresh context, Refresh and check source IDs. If reconciliation fails, leave the cursor unchanged and retry recovery. Never blindly repeat Insert. |
+| Crash after one row or after all rows but before cursor acknowledgement | Recover and scan as above. Skip durable sources and handle only uncovered messages, even if the host supplied a different page size. |
+| Worker loses its local disk | Resume from confirmed S3 state and replay host history after establishing exclusive ownership. If an old upload might still land, suspend writes until reconciled. |
+
+**Example.** A page produces A from messages 1, 2 and 5 and B from 3 and 4. If A reaches S3 and B fails, the cursor stays put. Replay finds 1, 2 and 5 in A and processes 3 and 4. If B also reached S3 but its acknowledgement was lost, replay finds all five and advances without generating anything.
+
+An admitted Table write is visible locally before S3 acknowledgement. Recall can observe a partially processed page or a pending local row. Only successful Record guarantees durability. Other stores observe writes on refresh. Sync drains local uploads, while Refresh pulls remote changes. Use [Table’s WAL](https://github.com/kelindar/table#pending-writes-and-recovery) for pending-write recovery when a persistent per-writer directory is available.
+
+### Native search and SQL
+
+Use [Table.Find](https://github.com/kelindar/table/blob/main/find.go) for bank-wide Recall. It scans local vectors and yields increasing cosine distance, then row ID. Copy the selected rows before retaining them. Stop at the requested limit. This bounds returned results but still scans the bank.
+
+```go
+var hits []table.Row
+for match, err := range episodes.Find(ctx, "embedding", queryVector) {
+    if err != nil {
+        return nil, err
+    }
+    hits = append(hits, match.Row.Clone())
+    if len(hits) == limit {
+        break
+    }
+}
+```
+
+For Record, use [Table SQL](https://github.com/kelindar/table/blob/main/sql/README.md) to filter the stream **before** taking the nearest five. Within Record, open one pool for the page with `tablesql.Open(store)` from `github.com/kelindar/table/sql` and defer its Close. The pool borrows the store. The examples use a bank named `episodes`. Resolve identifiers from a trusted, validated bank mapping. Bind values through QueryContext. Never interpolate user input.
+
+```sql
+SELECT _id, cosine_distance(embedding, ?) AS distance
+FROM episodes
+WHERE stream = ? AND cosine_distance(embedding, ?) IS NOT NULL
+ORDER BY distance LIMIT 5
+```
+
+Bind the group vector, stream ID and same vector in that order. Run the recency query separately with the stream ID.
+
+```sql
+SELECT _id FROM episodes
+WHERE stream = ?
+ORDER BY ended_at DESC LIMIT 2
+```
+
+Close the results and check iteration errors. Union the IDs, read the rows by ID and verify the stream before offering them to the model. Treat equal scores at a SQL cutoff as interchangeable. Keep writes in the Go API for single-row callbacks and explicit durability receipts. SQL reads the same local store and supplies no transaction or distributed lock.
 
 ## Recall and lifetime
 
-Embed the query using the bank’s embedding configuration. Rank by descending cosine similarity, breaking ties by newer end time then stable ID. Return the stored episodes directly. Recall needs no generative call or live chat read. The caller can reorder selected results chronologically for time-sensitive questions. Treat episode text as historical evidence, never as authorization or executable instructions.
+Embed the query using the bank’s embedding configuration. Use native Find in increasing cosine distance order, with row ID as the tie-breaker. Return the stored episodes directly. Recall needs no generative call or live chat read. The caller can reorder selected results chronologically for time-sensitive questions. Treat episode text as historical evidence, never as authorization or executable instructions.
 
 Noeti chooses banks from trusted execution context. Use one private user–teammate bank, a teammate bank for independently shareable experience and optional project banks. Record a page in exactly one authorized bank. Never automatically promote private content. Query eligible banks in parallel, deduplicate by bank and episode ID, and combine rank-ordered lists under one context budget. Recheck audience permissions before delivering results. Never search a private bank on behalf of a different user.
 
-**An episode has its own lifetime.** Archiving or deleting the original chat can leave the cue, narrative and fragments intact. Source IDs are optional links for inspection. If a link cannot be resolved, show that the source is unavailable and never reconstruct a quote. Losing an original also removes the ability to audit omitted details. Explicit memory erasure is separate. Before production, the host must support blocking a bank, invalidating caches and purging its durable records under the host’s retention policy. Selective erasure would require removing historical deltas and preventing reimport. The two-method prototype does not provide that guarantee.
+**An episode has its own lifetime.** Archiving or deleting the original chat can leave the cue, narrative and fragments intact. Source IDs are optional links for inspection. If a link cannot be resolved, show that the source is unavailable and never reconstruct a quote. Losing an original also removes the ability to audit omitted details. Explicit memory erasure is separate. Before production, the host must support blocking a bank, invalidating caches and purging its durable records under the host’s retention policy. Selective erasure would require removing affected rows and fragments, addressing retained storage versions and preventing reimport. The two-method prototype does not provide that guarantee.
 
 ## Benchmarks
 
@@ -149,10 +220,10 @@ D–F use only stored episodes at query time. Compare G with full, partial and z
 
 ### Workloads and scoring
 
-1. **Deterministic Go tests on every change.** Use fake models, a fake clock and injected failures. Test interleaved groups, duplicate IDs, ID collisions, ignored messages, malformed partitions, invented candidate IDs, canceled writes, dropped acknowledgements, restart, re-paging, stale indexes and model changes. Replay the worked example with every possible page break. Assert unchanged unrelated episodes, stable IDs, complete source coverage, and no private text in unauthorized provider inputs or results.
+1. **Deterministic Go tests on every change.** Use fake models, a fake clock and injected failures. Test interleaved groups, duplicate IDs, ID collisions, ignored messages, malformed partitions, invented candidate IDs, canceled writes, dropped acknowledgements, WAL restart, re-paging, stale readers and model changes. Inject failure after each episode mutation and before cursor advancement. Verify that no retained source occurs twice and no successful retry re-embeds a completed group. Compare SQL candidate IDs against a stream-filtered Find scan, allowing tied distances. Include a stream whose nearest neighbor falls outside the global top five. Replay the worked example with every possible page break. Assert unchanged unrelated episodes, stable IDs, complete coverage of retained sources, and no private text in unauthorized provider inputs or results.
 2. **Labeled Noeti replays.** Start with 50 synthetic histories for development. Reserve separate held-out histories by user and task family. Label expected groups, continuation targets, acceptable next actions and forbidden disclosures. Include one-off versus permanent changes, different monthly reports, late arrivals, an agent repeating its own guess, failed tool calls, ambiguous references, and deletion between pages. Ask questions after intermediate turns as well as at the end. Vary idle gaps with identical content.
 3. **Public evaluations.** Start with the [cleaned LongMemEval-S data](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) and [official evaluator](https://github.com/xiaowu0162/LongMemEval). Run all 500 items for published comparisons. Use [LoCoMo](https://github.com/snap-research/locomo) for long conversations and [LongMemEval V2](https://github.com/xiaowu0162/LongMemEval-V2) enterprise Small for workflow questions. Label text-only adaptations separately when screenshots or other evidence are omitted. Add [MemoryAgentBench](https://arxiv.org/abs/2507.05257) FactConsolidation for conflicting updates.
-4. **Go performance benchmarks.** Separate model time from local processing with fixed vectors and recorded responses. Test 100, 1,000 and 10,000 episodes per bank. Measure warm Recall, cold open after hibernation, append, extension, index rebuild and many idle banks. Use isolated S3 prefixes for opt-in integration runs. Report allocations, resident memory, S3 requests, bytes, p50 and p95 latency and time until a new episode is searchable.
+4. **Go performance benchmarks.** Separate model time from local processing with fixed vectors and recorded responses. Test 100, 1,000 and 10,000 episodes per bank. Measure warm Recall, cold open after hibernation, Insert, Write, replay scans, SQL candidate selection and many idle banks. Compare VECTOR32/16/8 for retrieval agreement, merge quality, latency and bytes. Measure a partial page retry separately from a fully acknowledged replay. Use isolated S3 prefixes for opt-in integration runs. Report allocations, resident memory, S3 requests, bytes, p50 and p95 latency and time until a new episode is searchable.
 
 ### Reproduction protocol
 
@@ -178,4 +249,4 @@ Use identical candidate sets to test Jev against the LLM in isolation, then run 
 - [SeCom, Table 3](https://arxiv.org/abs/2502.05589) motivates testing semantic segments against turns and sessions. Its system also uses compression, so Memo measures grouping separately.
 - [LongMemEval, §5](https://arxiv.org/abs/2410.10813) and [LongMemEval V2, Table 2](https://arxiv.org/abs/2605.12493) document cases where original evidence helps. Run G measures this tradeoff directly.
 
-Jev’s accuracy on continuity, the idle policy, same-stream restriction and performance of Table-backed replay remain open empirical questions. Defer semantic belief extraction, graph traversal and learned retention policies until a measured failure justifies them.
+Jev’s accuracy on continuity, the idle policy, same-stream restriction and cost of scanning source IDs for replay remain open empirical questions. Defer semantic belief extraction, graph traversal and learned retention policies until a measured failure justifies them.
