@@ -1,0 +1,91 @@
+package memo
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSpeakerCompression(t *testing.T) {
+	hits := make([]candidate, 25)
+	for i := range hits {
+		speaker := "Jo"
+		if i < 9 {
+			speaker = "Bo"
+		}
+		hits[i].message = Message{At: time.Unix(int64(i), 0), Speaker: speaker, Text: fmt.Sprintf("Detail%d. I like pasta.", i+1)}
+	}
+	for _, tc := range []struct {
+		question string
+		full     func(int) bool
+	}{
+		{"Does JO like pasta?", func(rank int) bool { return rank != 9 && rank <= 24 }},
+		{"Do Jo and Bo like pasta?", func(rank int) bool { return rank <= 24 }},
+		{"Who likes pasta?", func(rank int) bool { return rank <= 16 }},
+	} {
+		t.Run(tc.question, func(t *testing.T) {
+			got := packMessages(hits, terms(tc.question), 8192)
+			for rank := 1; rank <= len(hits); rank++ {
+				detail := fmt.Sprintf("Detail%d.", rank)
+				assert.Equal(t, tc.full(rank), strings.Contains(got, detail), "rank %d", rank)
+			}
+			assert.Equal(t, len(hits), strings.Count(got, "I like pasta."))
+		})
+	}
+}
+
+func TestContext(t *testing.T) {
+	ctx := t.Context()
+	cfg := recordConfig()
+	calls := 0
+	cfg.Generator = GenerateFunc(func(_ context.Context, prompt string) (string, error) {
+		calls++
+		assert.Contains(t, prompt, "Jo: café")
+		return `{"answer":"café"}`, nil
+	})
+	b := testBank(t, cfg)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, b.Record(ctx, "s", []Message{{ID: "1", Speaker: "Jo", Text: "café", At: at}}))
+	const want = "[2026-01-01]\nJo: café\n"
+	for _, limit := range []int{0, len(want), len(want) - 1} {
+		got, err := b.Context(ctx, "where", limit)
+		require.NoError(t, err)
+		if limit == len(want)-1 {
+			assert.Empty(t, got)
+		} else {
+			assert.Equal(t, want, got)
+		}
+	}
+	assert.Zero(t, calls)
+	got, err := b.Answer(ctx, "where", 0)
+	require.NoError(t, err)
+	assert.Equal(t, "café", got)
+	assert.Equal(t, 1, calls)
+	b.cfg.Generator = nil
+	_, err = b.Answer(ctx, "where", 0)
+	assert.ErrorContains(t, err, "generator")
+	_, err = b.Context(ctx, " ", 0)
+	assert.Error(t, err)
+	_, err = b.Context(ctx, "where", -1)
+	assert.Error(t, err)
+}
+
+func TestStreamNeighbors(t *testing.T) {
+	at := time.Now()
+	hits := []candidate{
+		{stream: "a", message: Message{At: at, Speaker: "Jo"}},
+		{stream: "b", message: Message{At: at.Add(time.Second), Speaker: "Li"}},
+		{stream: "a", message: Message{At: at.Add(time.Minute), Speaker: "Bo"}},
+	}
+	rankDialogue(hits, terms("Jo"))
+	promoteTurns(hits, 1)
+	assert.Equal(t, "Jo", hits[0].message.Speaker)
+	assert.Equal(t, "Bo", hits[1].message.Speaker)
+	assert.Equal(t, "Li", hits[2].message.Speaker)
+	assert.Equal(t, "I moved to Rome.", extractSentence("Wonderful. I moved to Rome.", terms("Rome")))
+}

@@ -1,0 +1,911 @@
+# Memory benchmark results
+
+## Raw message library
+
+The public Record and Answer replay matched the speaker-selective compression trial on every evidence string, answer and grade across all 1,986 text-only LoCoMo questions. It scored **1,593/1,986 (80.21%)** overall, 1,184/1,540 on standard questions and 409/446 on adversarial questions. Peak evidence was 8,192 bytes. One stream and one Record call per session preserved dialogue boundaries. The replay used cached Qwen3 vectors and Luna responses and incurred zero additional API cost. Each of 5,882 messages has one embedding. The runner rejects generation during library ingestion.
+
+```sh
+go run ./cmd/locomo -focus-trial library -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+The sections below describe experiments at the time they ran. The runner retains the previous episode implementation for historical comparisons.
+
+## Tool calls from past interactions
+
+This pilot adapts [Mem2ActBench Small](https://github.com/Cantaloupe-M/Mem2ActBench/tree/c935c65be9aa19c930b60657c0c4b2b7ea13a34a/Mem2ACTBench_small). It tests one proposed tool call per request. It does not execute tools or measure multi-step success. The adapter selects 15 eligible requests per difficulty level by SHA-256 of task ID. Each history contains only the task's linked sessions, including unrelated turns and previous tool traces. Synthetic dates preserve file order. The reader sees the request, up to 8 KiB of records and five shuffled schemas (target plus four distractors by word overlap). Reference calls and grounding labels stay out of the prompt.
+
+| Memory | Tool /60 | Exact call /60 | Numeric equivalent /60 | Exact argument values /135 |
+|---|---:|---:|---:|---:|
+| None | 46 | 4 | 4 | 14 |
+| Raw turns | 48 | 16 | 17 | 38 |
+| Episode summaries | 47 | 15 | 17 | 36 |
+| Episode search returning original messages | 49 | 18 | 20 | 38 |
+| Hybrid | 50 | 17 | 18 | 35 |
+| Raw turns with Decisions reranking | 48 | 16 | 17 | 36 |
+| Structured successful actions | 46 | 12 | 13 | 24 |
+| Episode sources + structured actions | 47 | 15 | 17 | 31 |
+
+Exact calls require the right tool and identical arguments after JSON parsing and key sorting. Numeric equivalence also accepts 101.0 for 101. Argument hits require the correct tool. Missing defaults and paraphrases can fail these checks even if the tool would accept them. For example, the episode search reader omitted 22 of 50 default-labeled arguments while choosing the right tool. The prompt asks it to omit unsupported optional fields. This is a local diagnostic, separate from official benchmark scores.
+
+Hybrid alternates Qwen3 turn and episode results, starting with a turn, deduplicates original messages by ID and restores chronological order. It recovered two exact calls over turns and lost one on numeric formatting. Episode search recovered three and lost the same one. On act-42 it recovered player 9527 while turns and hybrid picked 245.
+
+Decisions scored up to 32 top turns in one request per history with a roughly 32 KiB candidate limit and one relevance predicate per turn. Stable probability sorting preserved tied ranks and the remaining vector results. It changed 20 reader contexts and no exact-call outcomes. Scoring alone accounted for $0.04697 over 60 tasks. Keep the extra pass disabled by default.
+
+Structured memory uses one Table row per historical call with a matching call ID and tool name and an explicit success result. Each row contains the preceding user request, tool name, arguments and result. The adapter emitted 957 rows across the sampled histories, including 42 with string arguments preserved as supplied. Three tasks had no eligible actions and received empty contexts. Whole records ranked by Qwen3 averaged 5,354 bytes per task after packing.
+
+Allowing equivalent numbers, structured memory gained one call over episode sources and lost eight. Five of those losses involved a reference value present in the episode context but absent from the entire structured history. In act-42 the user supplied player ID 9527 in conversation. The structured reader recovered the season and tournament but selected player 203. Historical successes alone leave gaps in what the agent can recall.
+
+Combined retrieval alternates episode sources and successful actions, starting with an episode. Each action shares its tool result's ID and timestamp. The first representation that fits wins for that ID. The reader saw an average of 7,675 bytes, with action records in 49 of 60 contexts. Allowing equivalent numbers, combined retrieval gained no calls over episode sources and lost three (act-03, act-29 and act-42). It lost one against hybrid (act-03). In act-42 both contexts contained player 9527, but the combined reader picked 245. The pilot cannot distinguish context effects from reader variation.
+
+Direct OpenAI GPT-6 Luna handled all generation and Decisions. OpenRouter supplied only Qwen3 Embedding 8B. The original six modes accounted for about $0.309 including retained reservations. Structured preparation added $0.00155 and prediction added $0.02062 with cached queries and baselines. Combined preparation used cached embeddings and episodes. Prediction added $0.01794. The largest invocation across all eight modes accounted for $0.04611 rounded up. Cached work is free on replay. These are estimates at configured rates.
+
+Run from the repository root in PowerShell. Use zero budget for cached replay. For a fresh run set the per-invocation budget to 0.095 and split episode preparation into groups of ten with `-only act-00,act-01,...` before preparing sources or hybrid.
+
+```powershell
+python cmd/locomo/actions.py
+foreach ($mode in "none","turns","episodes","sources","hybrid","rerank","structured","combined") {
+    foreach ($phase in "-prepare","-read") {
+        if ($mode -eq "none" -and $phase -eq "-prepare") { continue }
+        go run ./cmd/locomo -dataset actions -openai -n 0 -budget 0 -mode $mode -kib 8 $phase
+        if ($LASTEXITCODE) { throw "$mode $phase failed" }
+    }
+}
+python cmd/locomo/actions.py 8
+```
+
+## Controlled representation comparison
+
+All runs use the same standalone Luna judge and 1,986 text-only questions. The three original methods share the attribution-aware reader. Later experiments describe reader changes below. Each method takes whole items in Qwen3 relevance order, skips items that do not fit, then presents the selected evidence chronologically. The budget includes dates and speaker labels. Original messages reserve one date per message and print it once per day. The raw-turn baseline indexes each message independently in Table. The two episode baselines search the same episode vectors and return either the summary or the original messages belonging to each selected episode.
+
+| Representation | 4 KiB | 8 KiB | 16 KiB | 36 KiB |
+|---|---:|---:|---:|---:|
+| Episode summaries | 70.64% | 74.22% | 76.08% | 76.94% |
+| Source messages via episodes | 68.28% | 73.92% | 78.95% | 81.12% |
+| Independently indexed turns | 69.44% | 73.16% | 77.29% | 80.82% |
+| Hybrid turns + episode sources | — | 76.49% | 78.80% | — |
+| Message-level rank fusion | — | 77.59% | — | — |
+| Fusion with evidence notes | — | 78.20% | — | — |
+| Contextual embeddings with fusion and evidence notes | — | 77.95% | — | — |
+| Fusion with compact facts and evidence notes | — | 78.10% | — | — |
+| Focused retrieval with revised reader | — | **80.92%** | — | — |
+
+### Focused retrieval at 8 KiB
+
+The benchmark runner reached **1,607/1,986** on the full text-only set and 1,204/1,540 (78.18%) excluding adversarial questions. This is a development result after repeated experiments on the same benchmark. This historical baseline is available as `-focus-trial control`.
+
+1. Luna reads dated pages of up to 20 messages without questions or labels. It returns compact first-person facts keyed to the speaker's original turn. There were 4,046 nonempty records across 5,882 messages and 399 pages. Original messages and episodes still determine the Table rankings.
+2. The `distilled` control replaces each ranked turn with its compact fact, skipping empty entries. With the previous notes reader it scored 1,551/1,986, two below fusion with notes.
+3. The `focused` variant keeps the first 16 fused hits verbatim. Later hits use compact facts from speakers named in the question, or all speakers when none match. It charges the exact UTF-8 byte cost including speaker labels and one header per date. Evidence averaged 8,181 bytes and peaked at 8,192. Instructions, the question and generated output are outside the evidence budget, as in the baseline.
+4. The revised reader collects evidence notes, separates event dates from mention dates, combines examples across dates and allows qualified inferences. The same standalone judge evaluates only the answer. Both packing and instructions changed, so the result measures their combined effect.
+
+Compared with fusion with notes, focused retrieval gained 109 answers and lost 55 (+2.72 percentage points, paired conversation bootstrap interval +1.57 to +4.07). It improved on nine conversations. Net changes were +30 single-hop, +19 multi-hop, +6 temporal, +7 open-domain and −8 adversarial. The interval covers conversation sampling only.
+
+The focused runner creates fresh single-table banks through memo.Open and Record in both preparation and reading. Preparation calls Bank.Context to rank both row types with one VECTOR8 search, reading calls Bank.Answer and grading still uses the original standalone judge. Provider inputs use the existing cache, including the original Qwen3 batches. A zero-budget replay reproduced all 10 context files, 10 answer files and the scores file byte-for-byte. This verifies the implementation against the original run without testing fresh model variability.
+
+Both experiments replayed byte-for-byte from cache. Direct OpenAI GPT-6 Luna handled fact extraction, reading and grading. The only OpenRouter model was Qwen3 Embedding 8B, with cached vectors. The runner accounted for $0.169 for shared fact preparation, $0.634 for the compact control and $0.654 for focused reading and grading. The largest invocation accounted for $0.06319 rounded up against a $0.095 cap. These estimates exclude prior cache generation.
+
+### Offline evidence check at 8 KiB
+
+A temporary instrumented build reproduced all 1,986 saved contexts and tracked message IDs during packing. Of 1,540 standard questions, 1,527 had nonempty evidence labels that mapped entirely to stored messages. Among 332 incorrect answers in that subset, 225 included all labeled IDs and 158 included all of them verbatim. For temporal errors those counts were 60 and 47 out of 71. A compact fact can omit the detail a question needs, and evidence labels can be incomplete.
+
+A local experiment added a lexical rank to the two vector ranks. It used ideas from [Memori's hybrid retrieval](https://github.com/MemoriLabs/Memori/blob/main/core/src/lib.rs) and [Mem0's scoring code](https://github.com/mem0ai/mem0/blob/main/mem0/utils/scoring.py). Each document concatenated the speaker, original message and compact fact. Lowercase and split on non-letter, non-number characters. Score each query token with BM25 over the conversation, using k1 = 1.2, b = 0.75 and IDF = ln((N + 1) / (df + 0.5)). Add 0.35 / (60 + one-based lexical rank) for positive matches. Ties preserve the previous ranking. Keep the same 16 verbatim slots, speaker rule and 8 KiB limit. Labels were used only for measurement.
+
+| Standard questions with all labeled IDs | Default | With BM25 |
+|---|---:|---:|
+| Anywhere in evidence | 1,351 / 1,527 | 1,381 / 1,527 |
+| Verbatim | 1,067 / 1,527 | 1,133 / 1,527 |
+| Temporal, anywhere | 299 / 320 | 306 / 320 |
+| Multi-hop, anywhere | 190 / 278 | 197 / 278 |
+
+BM25 gained 35 and lost 5 fully covered questions. The experiment used cached vectors and facts at zero API cost. Answer accuracy, CPU cost and latency for this variant remain unmeasured. The historical control uses the two vector ranks.
+
+### Paired reader trials at 8 KiB
+
+These are answer scores for 18 distinct questions per conversation from all ten LoCoMo histories. The runner uses the existing deterministic selection, the same standalone Luna grader for each answer, and the same 8,192-byte evidence limit including headers. The 140 standard and 40 adversarial questions below form a development sample. Every control verdict matched its corresponding full-run verdict.
+
+| Variant | Overall /180 | Standard /140 | Adversarial /40 | Gains | Losses | Run accounting |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 143 (79.44%) | 106 | 37 | 0 | 0 | $0.00000 |
+| Lexical + shorter representation | 144 (80.00%) | 108 | 36 | 6 | 5 | $0.06758 |
+| Weekdays + calendar instructions | 145 (80.56%) | 108 | 37 | 4 | 2 | $0.07718 |
+| Both | 145 (80.56%) | 107 | 38 | 4 | 2 | $0.09592 |
+| Both + multi-hop instructions | 145 (80.56%) | 107 | 38 | 5 | 3 | $0.07670 |
+
+The lexical trials use the BM25 fusion above, then take the shorter of an eligible fact and its original after the first 16 hits. The date trials add weekday labels and ask the reader to resolve relative dates against the local header. Multi-hop instructions ask it to connect references across dates and check list completeness. The date-only trial improved temporal answers from 24 to 26 of 32. Multi-hop accuracy went from 15/23 in the control to 14/23 with the extra instructions.
+
+The initial 20-question-per-history runs scored 159/200 (control), 161/200 (lexical), 162/200 (dates) and 162/200 (multi-hop). The combined run stopped at the budget guard with outstanding request reservations. To keep the total for that variant below $0.10, we reduced every history to the first 18 selected questions and resumed serially. Costs above include all initial calls, cache reuse and outstanding reservations, plus the combined retry ($0.091964602 + $0.003950600). Luna calls went directly to OpenAI. All OpenRouter Qwen3 embeddings were cached.
+
+All five missed 28 of the same questions. Of those, 18 had at least one labeled source with a dataset image caption, compared with 48 of the remaining 152. Text-only ingestion omits these captions. This association motivates testing caption inclusion separately with the same byte limit. It does not show that all 18 answers depend on images.
+
+Replay with cached inputs from the repo root. Each nonzero budget applies to one variant including reading and grading.
+
+```powershell
+foreach ($v in 'control','lexical','dates','both','multihop') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial $v -limit 18 -budget 0
+}
+```
+
+### Caption, fact-vector and speaker-profile trials at 8 KiB
+
+These three benchmark-only changes reuse the 18 questions per conversation, 16 verbatim slots, baseline reader, and standalone Luna judge from the paired trials. Each variant starts with the same cached episodes, message vectors and compact facts. The runner enriches its temporary Table bank before answering any questions. It reads no question labels or reference answers to build the additional index.
+
+- **Captions** appends the supplied LoCoMo `blip_caption` to each corresponding message and its compact fact. Qwen3 re-embeds the augmented message. The original episode summaries stay fixed. A caption counts toward the 8 KiB evidence limit. This condition has access to extra dataset information and uses no vision model.
+- **Fact vectors** embeds each nonempty compact fact with its speaker. The independent fact ranking contributes a third reciprocal rank for the corresponding message.
+- **Speaker profiles** asks Luna once per history to group recurring topics across sessions, with up to six topics per speaker. Qwen3 embeds each speaker and topic summary. The third ranking assigns each linked message the midpoint rank of its topic. Out-of-range citations, duplicates and citations to another speaker are discarded. The reader sees the linked messages and facts, keeping generated profiles out of its evidence.
+
+| Variant | Overall /180 | Standard /140 | Adversarial /40 | Gains | Losses | Accounted USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 143 (79.44%) | 106 | 37 | 0 | 0 | $0.00000 |
+| 1,226 captioned messages | 143 (79.44%) | 105 | 38 | 5 | 5 | $0.06021 |
+| 4,046 independent fact vectors | 142 (78.89%) | 107 | 35 | 5 | 6 | $0.06127 |
+| 117 speaker topics | 138 (76.67%) | 101 | 37 | 4 | 9 | $0.09015 |
+
+Gains and losses are paired against the control. Captions corrected both questions about purple hair but tied the control at 44/66 on questions with at least one captioned source. Fact vectors improved open-domain answers from 4 to 6 of 12 but lost two adversarial answers. No variant improved multi-hop accuracy. All four approaches missed 28 common questions, leaving even a perfect choice among their saved answers at 152/180. The 90% target requires 162 correct.
+
+The runner used direct OpenAI GPT-6 Luna and OpenRouter only for Qwen3 embeddings. Costs include incremental indexing, reader and judge requests. The first profile attempt returned incomplete JSON. Accounting includes its $0.008267700 charge and outstanding reservations, plus $0.081878921 for the shorter successful trial. Replaying from cache reproduced all 30 new score files byte for byte. The comparison uses a development sample and excludes earlier shared cache generation.
+
+To replay with the same question selection and no API spending, run from the repository root with the cached responses and embeddings.
+
+```powershell
+foreach ($v in 'control','captions','factvectors','entities') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial $v -limit 18 -budget 0
+}
+```
+
+### Diagnosing the 28 shared misses
+
+The control, captions, fact-vector and speaker-profile trials all missed the same 28 questions on the 180-question sample. The runner reconstructs the intersection from their saved verdicts. In each of the nine affected histories it also takes the first equally many unanimous successes in the fixed selection order. These 28 controls check for regressions. They are easier than the misses and are matched by conversation only. This deliberately selected set cannot estimate full LoCoMo accuracy.
+
+The 28 questions cite 74 source IDs. The 73 valid references have a median length of 32 words and a maximum of 59. Six references have 50 or more words. The diagnostic skips missing ID D10:19 in conv-42 question 58 and malformed ID D:11:26 in conv-43 control 18. All methods use the original single-answer judge without corrections. Question indices are zero-based.
+
+We compared evidence units inspired by [Dense X Retrieval](https://aclanthology.org/2024.emnlp-main.845/) and separated search from evidence presentation as in [MemLoc](https://arxiv.org/abs/2609.07093). These are small experiments, not reproductions. The original 8 KiB reader sees text only. For the retrieval comparisons, Qwen3 embeds speaker-prefixed units. The benchmark ranks them by exact cosine similarity and renders the selected records in chronological order. This isolates the retrieval unit from Memo's episode fusion, fact compression and VECTOR8 quantization.
+
+- `turns` retrieves complete messages. `compact` limits this to twelve hits.
+- `sentences` splits on punctuation before whitespace. `semantic` joins adjacent sentences in the same turn when their cosine similarity exceeds the history's median within-turn similarity. The vector of a joined chunk is the sum of its sentence vectors.
+- `parent` ranks sentences, then displays the complete source message once, at its best sentence rank. `probes` adds three Luna-generated searches to the original question, combines sentence ranks with reciprocal rank fusion and returns parent messages.
+- `reader` changes only the reading instructions on stored baseline evidence. `localize` instead asks Luna to select numbered source lines, retains their original wording and dates and uses the original reader. Both evidence passes are individually limited to 8 KiB.
+- `oracle` uses valid human evidence labels to select messages. It is diagnostic only. Annotations may be incomplete and unrelated context may still help.
+
+| Trial | Recovered /28 | Controls retained /28 | Incremental USD |
+|---|---:|---:|---:|
+| Semantic chunks | 5 | 28 | $0.02083 |
+| Whole messages | 4 | 27 | $0.02112 |
+| Individual sentences | 3 | 27 | $0.02533 |
+| Three query probes + parent | 3 | 26 | $0.02733 |
+| Sentence search + parent | 2 | 27 | $0.02027 |
+| Alternative reader | 2 | 27 | $0.02037 |
+| Line selection | 1 | 27 | $0.02555 |
+| Top twelve messages | 0 | 24 | $0.00996 |
+| Labeled evidence, diagnostic only | 11 | 24 | $0.00778 |
+
+**Validation.** On the remaining 124 questions, semantic chunks scored 107/124 against 115/124 for the existing library. They gained three answers and lost eleven. Across all 180 questions, semantic retrieval scored **140/180 (77.78%)** against **143/180 (79.44%)**. The validation run cost $0.04078. The complete diagnostic series including validation accounted for $0.21933, below $0.10 for each run. A final zero-budget replay reproduced all counts.
+
+Across eight methods without label access, ten different misses received at least one passing answer, but none of the eight multi-hop misses did. This union uses hindsight and is not a runnable selection strategy. Keep the existing retrieval path. A useful next comparison would add semantic matches alongside message and episode ranks and test whether list questions benefit from retrieving distinct supporting examples.
+
+Semantic grouping reduced 15,781 sentences to 10,629 chunks across the nine histories. It recovered conv-41/64, conv-43/56, conv-43/70, conv-48/223 and conv-49/149. The first three cover a likely career, a start month inferred from a duration and a list of travel destinations. The judge accepted a qualified answer to the fourth, which contains an unsupported premise, and the last concerns advice about diet and exercise. These are judge verdicts. For example, in conv-30/21, the judge rejected the baseline and accepted nearly identical wording from whole-message retrieval about a book being read by May 27.
+
+Costs are incremental, including direct OpenAI Luna and OpenRouter Qwen3 embedding calls. The sentence trial paid for the shared sentence index. Overlapping initial runs populated some of the same Qwen cache keys. Five outputs in conv-50 changed when replaying sentences and probes against the final cache, with identical verdicts. Costs include the extra calls to cache these responses. Run trials sequentially to avoid overlapping cache writes.
+
+<details>
+<summary>Which of the 28 questions changed?</summary>
+
+Yes in the final column means the original reader passed with labeled evidence. Each row records the standalone judge verdicts. The method names match the runner flags.
+
+| History / index | Question | Methods that passed without labels | With labels |
+|---|---|---|---|
+| conv-30 / 21 | When did Jon start reading "The Lean Startup"? | turns, reader | No |
+| conv-30 / 57 | What advice does Gina give to Jon about running a successful business? | probes | No |
+| conv-41 / 64 | What job might Maria pursue in the future? | semantic | Yes |
+| conv-42 / 14 | What nickname does Nate use for Joanna? | sentences | Yes |
+| conv-42 / 58 | What things has Nate reccomended to Joanna? | — | No |
+| conv-42 / 81 | What recipes has Joanna made? | — | No |
+| conv-42 / 167 | What does Joanna recommend to make a living room comfy like hers? | localize | Yes |
+| conv-43 / 2 | What items does John collect? | — | No |
+| conv-43 / 4 | What books has Tim read? | — | No |
+| conv-43 / 20 | Which city was John in before traveling to Chicago? | turns, reader | No |
+| conv-43 / 56 | When did Tim start playing the violin? | semantic, sentences | Yes |
+| conv-43 / 61 | What books has John read? | — | Yes |
+| conv-43 / 70 | Which Star Wars-related locations would Tim enjoy during his visit to Ireland? | semantic, turns, parent | Yes |
+| conv-44 / 19 | What is an indoor activity that Andrew would enjoy doing while make his dog happy? | — | Yes |
+| conv-44 / 33 | What can Andrew potentially do to improve his stress and accomodate his living situation with his dogs? | — | No |
+| conv-47 / 6 | Does James live in Connecticut? | — | No |
+| conv-47 / 37 | When did John spend time with his sister and dogs? | — | No |
+| conv-48 / 88 | What activities does Deborah pursue besides practicing and teaching yoga? | — | Yes |
+| conv-48 / 123 | What did Jolene and Anna discuss while watching the sunset by the sea? | — | No |
+| conv-48 / 179 | What did Jolene recently play that she described to Deb? | — | No |
+| conv-48 / 223 | What kind of event did Deborah present at recently? | semantic, probes | Yes |
+| conv-49 / 36 | What kind of foods or recipes has Sam recommended to Evan? | — | No |
+| conv-49 / 80 | When did Evan have a drunken night with his friends? | — | No |
+| conv-49 / 106 | What did Evan start painting years ago due to being inspired by a friend's gift? | — | No |
+| conv-49 / 149 | What advice did Evan suggest Sam seek from a doctor? | semantic, turns, sentences, parent, probes | No |
+| conv-50 / 18 | How many times has Calvin had to deal with insurance paperwork? | — | Yes |
+| conv-50 / 136 | When did Dave sell the car he restored last year? | — | No |
+| conv-50 / 200 | What new item did Calvin buy recently? | — | Yes |
+
+</details>
+
+**Reference audit.** In conv-30 question 57, Jon gives Gina the advice the question attributes to Gina. In conv-47 question 37, James describes his sister and dogs, while the question asks about John. In conv-48 questions 123 and 179, Deborah describes the sunset and card game, while the questions name Jolene. In conv-49 question 80, the source says yesterday on January 10, 2024, while the reference uses January 9, 2023. These examples stay in the denominator.
+
+Replay from the repository root with all four sets of 18-question scores, the saved 8 KiB contexts and the response caches available. Each result file in `.locomo/qa/challenge-*.json` includes the history, question index, answer, verdict, evidence size and control flag. The validation file uses the remaining 124 questions, outside both selected groups.
+
+```powershell
+foreach ($v in 'turns','compact','sentences','semantic','parent','probes','reader','localize','oracle','validation') {
+    go run ./cmd/locomo -challenge $v -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Relationship retrieval at 8 KiB
+
+This trial reuses the 18 fixed questions per history and the original control reader and judge. The relationship index is built before question answering, entirely from the speaker's cached facts. No reference answers, question categories or evidence labels enter extraction or ranking.
+
+1. Give Luna each speaker's dated facts with local source numbers. Ask for up to ten predicates with compact object lists, each object linked to a source. Reject references outside the speaker's list. The groups are model summaries and can omit or misclassify objects.
+2. Embed each speaker, predicate and object list together using Qwen3. Store the vector, rendered group and referenced messages in a temporary `rel:` row in the existing Table. Message and episode ranks exclude these rows.
+3. For questions starting with what, which, where, who, how many, list or name, take the two nearest relationship groups whose speaker appears in the question. Reserve at most 1,536 bytes for complete group lines. Pack the usual message and episode evidence into the remaining bytes. All other questions use the original path.
+
+Reproduce from the repo root with cached data. The runner writes a `.scores` file and a `.trace` file containing evidence and answers per conversation under `.locomo/qa/trial-relations-18-*`.
+
+```powershell
+go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial relations -limit 18 -budget 0
+```
+
+The relationship trial indexed 189 groups. The groups linked 793 distinct messages from 4,046 available compact facts. Of the eight multi-hop misses, all eight triggered retrieval. Of their 42 labeled source references, 41 were valid, 40 had a compact fact, 14 appeared in the relationship index and 10 were linked by a displayed group. These counts describe the relationship rows alone. The regular message evidence remained available. The two gains were a single-hop question (conv-26/135) and an adversarial question (conv-50/188).
+
+### Evidence selection and aggregation at 8 KiB
+
+In the full 1,986-question baseline, 110 of 282 multi-hop answers were incorrect. Of those 110, 54 lacked at least one labeled message in the packed context, 32 had all labeled messages with at least one compressed, 22 had all labeled messages verbatim and two had invalid labels. These are coverage diagnostics. They cannot establish whether compression removed a necessary detail or whether the labeled sources alone suffice to answer the question.
+
+Each experiment below starts from the same control. To reproduce it, substitute the trial name in the command above. All runs use the same 180 question IDs and grader, direct OpenAI GPT-6 Luna and OpenRouter Qwen3 Embedding 8B. The evidence cap is 8,192 bytes for the final reader. Costs are incremental with the existing cache, including new indexing, generation, embeddings and grades. They exclude prior cache creation. Relationship cost includes $0.008540400 for an interrupted extraction attempt and $0.082891717 for completion.
+
+- `diversify` selects the 16 verbatim messages from the top 64. Starting with the strongest result, subtract 0.30 times maximum cosine similarity to selected messages and 0.15 per previous selection from the same episode (up to two) from normalized relevance. Preserve the remaining order for facts.
+- `aggregate` keeps the control context. On 58 questions with count, list, comparison or plural wording, ask Luna to enumerate items with speaker-line references before answering in the same call, separating subjects and dates and merging duplicate events. Only the answer is graded. References are model-generated and unchecked.
+- `second` uses the same question openings as relationships. Give Luna up to 1,400 bytes from the top ten messages in an extra call. If it suggests a new query, embed it and add a reciprocal-rank vote with weight 0.55 for its first 16 messages, by source ID. Repack once.
+- `atomic` selects 32 messages per history by word count plus four points per sentence, comma and occurrence of “ and ”. Ask Luna for two or three independent facts per selected message in batches of 16. Store them as temporary `atom:` rows in the same Table. Give the first 16 distinct parents a reciprocal-rank vote with weight 0.45, once per parent. The reader sees the original messages or baseline facts.
+
+| Trial | Correct | Accuracy | Multi-hop /23 | Gains / losses vs control | Fixed /28 shared misses | Accounted USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 143 | 79.44% | 15 | — | 0 | 0 (cached) |
+| Relationships | 145 | 80.56% | 15 | 2 / 0 | 0 | 0.091432117 |
+| Diversity | 142 | 78.89% | 14 | 4 / 5 | 1 | 0.058716315 |
+| Aggregation | 141 | 78.33% | 15 | 1 / 3 | 0 | 0.097317508 |
+| Second search | 142 | 78.89% | 14 | 0 / 1 | 0 | 0.040814864 |
+| Atomic facts | 143 | 79.44% | 15 | 5 / 5 | 2 | 0.083092205 |
+
+The always-on aggregation attempt stopped at the budget guard with 24 reader responses missing. The table reports the narrower question-based version, reusing cached answers. The total includes the interrupted attempt ($0.092697108), the gated run ($0.004141500) and one final response ($0.000478900) with a reduced output ceiling of 3,072 tokens. All six sets of scores replayed identically at zero additional spend.
+
+The second search changed 73 contexts. Atomic indexing added 804 rows. Of the 28 misses shared by control, captions, fact vectors and entity profiles, diversity recovered conv-42/167 and atomic indexing recovered conv-30/21 and conv-30/57. Neither fixed any of the eight multi-hop misses, and neither did any other trial. Matching dated speaker lines against raw messages and cached facts found 29 of the 41 valid references in each variant's message evidence, covering all valid references on only three of the eight questions. This excludes relationship prefixes.
+
+Some reference answers depend on information outside the transcript. For example, conv-43/2 expects fantasy movie DVDs. In D27:20 John asks about favorite fantasy movies and says “These are mine.” The image caption describes a collection of Star Wars movies. Only the image search metadata explicitly mentions DVDs, and it is excluded from retrieval. Keep the control for now. A two-question gain on this development slice gives little evidence of a general improvement.
+
+### Oracle evidence on all 110 multi-hop failures
+
+The 8 KiB focused baseline answered 172 of 282 multi-hop questions correctly. The runner matched the saved grades against conversation ID, question index and category, then selected the 110 misses. It passed only the valid labeled messages verbatim in chronological order with dates and speakers to the same Luna reader. The reference answer was available only to the usual single-answer grader. Two cases had one nonexistent ID each (conv-42/58 D10:19 and conv-47/38 D4:36). Both ran with the remaining messages. The largest evidence set was 1,877 bytes.
+
+| Baseline evidence | Recovered | Rate |
+|---|---:|---:|
+| Missing a labeled message | 22/54 | 40.7% |
+| All present, some compressed | 8/32 | 25.0% |
+| All verbatim | 3/22 | 13.6% |
+| Incomplete labels | 1/2 | 50.0% |
+| Total | 34/110 | 30.9% |
+
+Among the eight misses on the 180-question slice, the oracle recovered John's books, Deborah's activities and Calvin's insurance count. The remaining five include John's collection, where the transcript omits the DVD detail. Removing distractors, restoring verbatim text and adding missing messages all change the reader input. The 76 remaining errors may also reflect missing context, visual details, annotation gaps or grading. This failure-only test cannot measure regressions or establish an accuracy ceiling.
+
+The run used 186 new direct OpenAI GPT-6 Luna calls including grading, reused cached responses and cost $0.019239804 against a $0.095 cap. No embedding calls were made. A zero-budget replay reproduced `.locomo/qa/challenge-oracle-multihop.json` byte for byte.
+
+```powershell
+go run ./cmd/locomo -challenge oracle-multihop -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+### Follow-up on the 76 oracle failures
+
+Each trial uses the same 76 rejected answers from `challenge-oracle-multihop.json` to select questions. The runner verifies the ordered question IDs against the 110 baseline misses. All calls used direct OpenAI. Terra used [Flex processing](https://developers.openai.com/api/docs/guides/flex-processing/) at [short-context rates](https://developers.openai.com/api/docs/pricing/) with low reasoning effort and a 1,536-token completion limit. Costs include uncached grading calls.
+
+| Trial | Change | Result | Accounted USD |
+|---|---|---:|---:|
+| adjacent | Luna reads each valid labeled turn plus one turn on either side in the same session, deduplicated in order | 9/76 recovered | 0.016535203 |
+| terra | GPT-6.1 Terra reads the identical oracle prompt and evidence | 14/76 recovered | 0.039128707 |
+| audit | Terra independently grades the unchanged Luna answers against the reference, with a brief reason and no prior verdict | 0/76 overturned | 0.013932003 |
+
+The first two use the original Luna judge. Their largest contexts were 4,640 and 1,877 bytes respectively. Four recoveries overlap. Five were unique to adjacent turns and ten to Terra. This leaves 57 questions that neither recovered, including all five unresolved multi-hop questions from the 180-question slice. The union of 19 is a diagnostic count across two trials. No combined method was tested and no prior successes were retested.
+
+In conv-26/61, the preceding turn asks for the band's name, clarifying that “Summer Sounds” names a band. The audit checks agreement with the reference, which can itself be incomplete or depend on missing media. All three result files under `.locomo/qa/challenge-*.json` replayed byte for byte without spending.
+
+```powershell
+foreach ($v in 'adjacent','terra','audit') {
+    go run ./cmd/locomo -challenge $v -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### One consolidated memory per history
+
+This experiment tests the storage cost of replacing the full history with a single evolving memory capped at 8,192 UTF-8 bytes. The control uses the original 18 questions per conversation across ten histories. Both methods use the same reader instructions, single-answer judge and question IDs. The maximum reader evidence size is 8 KiB in either case.
+
+1. Reuse the 4,046 nonempty Luna facts extracted from 5,882 messages. Sort by time and split each history into two equal batches, rounding the first up. The consolidation prompts never see questions or reference answers.
+2. Ask Luna for a dated, speaker-attributed draft from the first batch. Rewrite that draft with the second batch, without access to the first batch's source facts. Ask for up to 40 short lines. If a response exceeds 8 KiB, ask once for a shorter version and reject it if still oversized. Never cut the timeline at the byte boundary.
+3. Stage the draft in memory and commit only the final text and its Qwen3 Embedding 8B vector to a separate, empty Table per history. Verify the committed text before reading. There are no verbatim source rows, original facts or episode rows in this store. With only one row per history, the query vector cannot change which evidence is returned.
+4. Measure bytes across all objects in each isolated mock S3 store after durable writes, before closing. These figures include Table metadata and write history. They are specific to this benchmark's batching and storage layout. They exclude the runner's local caches. Count live VECTOR8 rows, excluding query embeddings.
+
+| Measure | Focused baseline | Consolidated |
+|---|---:|---:|
+| Accuracy | 143/180 (79.44%) | 108/180 (60.00%) |
+| Single-hop | 63/73 | 39/73 |
+| Temporal | 24/32 | 15/32 |
+| Multi-hop | 15/23 | 12/23 |
+| Open-domain | 4/12 | 5/12 |
+| Adversarial | 37/40 | 37/40 |
+| Stored vectors | 6,803 | 10 |
+| Store bytes in scored run | 30,827,500 | 92,378 |
+| Store bytes in zero-budget replay | 34,688,063 | 109,865 |
+| Mean reader evidence bytes | 8,180.6 | 6,422.5 |
+
+Consolidation fixed three answers and lost 38, with fewer correct answers in all ten histories. The largest drop was single-hop recall. For example, conv-42/105 lost the description of Nate's chocolate and vanilla swirl ice cream. This comparison tests one summary per conversation. Multiple topic summaries and repeated long-term updates remain untested.
+
+The baseline replay cost $0. The experiment used direct OpenAI GPT-6 Luna on Flex and OpenRouter only for Qwen3 embeddings. The initial attempt ($0.023400928) produced oversized summaries and two reader traces matching the first draft, then stopped on incomplete JSON. Its scores were discarded. A second attempt ($0.013200450) hit another incomplete JSON response. The successful invocation ($0.040117297) reused valid cached work and lowered reasoning effort for uncached rewrites, keeping reader and grading settings unchanged. Total incremental accounting was $0.076718675 including reservations for failed requests, excluding existing cache creation. The final set used 20 initial and update prompts plus four shortening prompts. All 180 inputs matched the corresponding final summaries (4,926–7,385 bytes). They included dates from both halves in all ten histories. Scores replayed identically with zero budget.
+
+```powershell
+foreach ($v in 'control','consolidated') {
+    go run ./cmd/locomo -focus-trial $v -limit 18 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Consolidated memory per episode
+
+This benchmark keeps the existing episode boundaries and uses the same 18 questions per history, Luna reader, single-answer grader and 8,192-byte cap as the focused control. It isolates a compact Table from the original store.
+
+1. For each episode, use its date, cue and nonempty speaker-attributed facts. Fall back to the original episode narrative when there are no facts. No questions, labels or raw turns enter the rewrite prompt.
+2. Direct OpenAI GPT-6 Luna on Flex rewrites batches of up to 12 episodes at low reasoning effort. Embed each resulting text with Qwen3 Embedding 8B via OpenRouter. Store only the start time, rewritten text and one VECTOR8 per episode.
+3. Search by the same question vector. Take whole episodes in similarity order while they fit, including date labels in the byte count. Restore chronological order before reading. Use the original Luna reader and grader settings.
+4. Count live memory vectors, excluding query vectors. Measure the total bytes of durable objects in separate mock S3 stores before closing. The measurement includes Table metadata and write history, so the byte totals can vary on replay. Neither store includes local benchmark caches.
+
+| Measure | Focused baseline | Per episode |
+|---|---:|---:|
+| Accuracy | 143/180 (79.44%) | 119/180 (66.11%) |
+| Single-hop | 63/73 | 51/73 |
+| Temporal | 24/32 | 21/32 |
+| Multi-hop | 15/23 | 6/23 |
+| Open-domain | 4/12 | 5/12 |
+| Adversarial | 37/40 | 36/40 |
+| Stored vectors | 6,803 | 921 |
+| Store bytes in scored run | 30,826,958 | 4,219,949 |
+| Store bytes on replay | 34,688,012 | 4,533,180 |
+| Mean reader evidence bytes | 8,180.6 | 8,160.7 |
+
+Episode consolidation gained three answers and lost 27. It scored below control in nine of ten histories and recovered none of the eight targeted multi-hop misses. Compared with a single rolling memory per history, it improved overall accuracy by 11 answers but dropped from 12 to six multi-hop answers. Readers saw 22.7 episodes on average. For conv-30/29 the rewrite preserved Jon's Rome trip, but the selected episodes supported only Paris for Jon. The reader missed Rome.
+
+The scored run used 351 new Luna calls and 34 Qwen3 embedding batches. Incremental cost including rewriting, embeddings, reading and grading was $0.055334133 against a $0.095 cap. Cached baseline ingestion, facts, question vectors and prior grades were reused. Both trials replayed with identical scores and no additional spend. The per-episode replay also matched the saved evidence and answer traces.
+
+```powershell
+foreach ($v in 'control','episode-memory') {
+    go run ./cmd/locomo -focus-trial $v -limit 18 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Fact-only memory at 8 KiB
+
+Use one row per nonempty fact from the baseline's Luna extraction. Each row stores a timestamp, speaker-prefixed fact and Qwen3 Embedding 8B vector in VECTOR8. A fact is one compact description per source turn and may include several details. There is no further splitting or consolidation.
+
+The runner reconstructs the control from cache for measurement. Only the isolated fact Table is searched. It contains no original message rows, episode narratives or source lists. Rank by question-vector similarity, keep whole facts that fit, then restore chronological order with a shared date header per day. Use the same 180 questions, reader and single-answer grader. The budget includes date headers, speaker labels and newlines.
+
+| Measure | Baseline | Fact only |
+|---|---:|---:|
+| Accuracy | 143/180 (79.44%) | 131/180 (72.78%) |
+| Single-hop | 63/73 | 54/73 |
+| Temporal | 24/32 | 22/32 |
+| Multi-hop | 15/23 | 14/23 |
+| Open-domain | 4/12 | 5/12 |
+| Adversarial | 37/40 | 36/40 |
+| Stored vectors | 6,803 | 4,046 |
+| Store bytes in scored run | 30,818,562 | 18,003,550 |
+| Store bytes on replay | 33,754,136 | 18,565,000 |
+| Mean evidence bytes | 8,180.6 | 8,183.0 |
+
+The fact-only run gained two answers and lost 14, including nine single-hop losses. It recovered none of the eight targeted multi-hop misses. It scored lower in eight histories and tied in two. Storage fell 41.6% in the scored run, measured across durable objects in isolated mock S3 stores. Total bytes include Table metadata and write history, which can vary on replay. The vector count fell 40.5%, excluding query vectors.
+
+All 16,012 displayed fact lines matched their cached dated facts. Direct OpenAI GPT-6 Luna on Flex made 254 new calls for reading and grading, costing $0.029686657 against a $0.095 cap. The baseline, fact extraction and OpenRouter Qwen3 vectors were cached. These costs exclude prior cache creation. The fact-only scores and evidence traces replayed byte for byte at zero spend.
+
+```powershell
+foreach ($v in 'control','fact-only') {
+    go run ./cmd/locomo -focus-trial $v -limit 18 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Raw messages only at 8 KiB
+
+The `raw-only` trial indexes every original speaker-prefixed message directly from the transcript, including replies without a compact fact. It skips fact extraction and episode generation. Each row stores the timestamp, original speaker and text, and one Qwen3 Embedding 8B vector in VECTOR8. Fact-only uses the same Table schema, ranking and packing code. Both take whole results in vector similarity order, restore chronological order and share a date header per day. The reader budget of 8,192 bytes includes formatting. All three trials use the same 180 question IDs and unchanged Luna reader and judge.
+
+| Measure | Focused baseline | Fact only | Raw only |
+|---|---:|---:|---:|
+| Accuracy | 143/180 (79.44%) | 131/180 (72.78%) | 134/180 (74.44%) |
+| Single-hop | 63/73 | 54/73 | 61/73 |
+| Temporal | 24/32 | 22/32 | 21/32 |
+| Multi-hop | 15/23 | 14/23 | 13/23 |
+| Open-domain | 4/12 | 5/12 | 3/12 |
+| Adversarial | 37/40 | 36/40 | 36/40 |
+| Stored vectors | 6,803 | 4,046 | 5,882 |
+| Store bytes on offline replay | 33,757,235 | 18,534,714 | 27,158,724 |
+
+Raw-only gained five answers and lost 14 against the baseline. Against facts it gained 14 and lost 11. It recovered none of the eight targeted multi-hop misses. All 12,627 displayed messages matched dated, speaker-attributed source turns. Reader inputs averaged 8,184 bytes and peaked at 8,192.
+
+Storage counts all durable mock S3 objects before closing, including Table metadata and write history. Sizes vary with batching. The live raw-only trial measured 26,191,003 bytes. The table compares zero-budget replays of all three approaches. Vector counts exclude queries.
+
+The raw-only run used 189 OpenRouter Qwen3 embedding batches ($0.002057) and 252 direct OpenAI GPT-6 Luna Flex calls for reading and grading ($0.030443). Total incremental cost was $0.032499813 against a $0.095 cap. Cached inputs and grades were reused. Both controls replayed at zero spend. All three sets of scores and traces replayed byte for byte.
+
+```powershell
+foreach ($v in 'control','fact-only','raw-only') {
+    go run ./cmd/locomo -focus-trial $v -limit 18 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Raw retrieval and semantic chunk fusion at 8 KiB
+
+These five runner-only trials reuse the same 180 questions, Table VECTOR8 storage, query embeddings, reader, grader and chronological packing as raw-only. They require no generation at ingestion. Each caps reader evidence at 8,192 bytes.
+
+- `raw-lexical` adds the existing BM25 keyword ranking to vector ranks using reciprocal rank fusion (constant 60, lexical weight 0.35).
+- `raw-neighbors` keeps the first eight matches, promotes their preceding and following turns in the same session, then fills from the remaining ranking. Each turn is eligible once.
+- `raw-both` runs lexical fusion before neighbor promotion.
+- `raw-chunks` embeds speaker-prefixed sentences. Within a turn, merge adjacent sentences whose cosine similarity exceeds the history's median for adjacent sentences in the same turn. Sum their vectors and store one row per resulting chunk.
+- `raw-fused` uses the same chunks. For each of the top 12 hits, promote its closest positive-cosine partner from ranks 13–200 in another session. Skip identical text and previously chosen partners. The association is computed at query time. Keep original dates and speaker attribution for both chunks.
+
+| Trial | Correct /180 | Accuracy | Multi-hop /23 | Gains / losses vs raw | Stored vectors | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Focused control | 143 | 79.44% | 15 | — | 6,803 | cached |
+| Raw only | 134 | 74.44% | 13 | — | 5,882 | cached |
+| Lexical | 137 | 76.11% | 13 | 9 / 6 | 5,882 | 0.030548153 |
+| Neighbors | 133 | 73.89% | 14 | 6 / 7 | 5,882 | 0.030287110 |
+| Lexical + neighbors | 139 | 77.22% | 15 | 8 / 3 | 5,882 | 0.030204054 |
+| Semantic chunks | 135 | 75.00% | 14 | 12 / 11 | 11,504 | 0.020275351 |
+| Cross-session chunk pairs | 138 | 76.67% | 14 | 13 / 9 | 11,504 | 0.024805706 |
+
+Combining lexical search and neighbors beat raw-only in three histories, tied six and lost one. Only lexical search alone recovered one of the eight original multi-hop misses (Tim's books, conv-43/4). Chunk pairing changed 149 contexts, gained six answers and lost three compared to chunks alone. It got 103/140 standard questions and 35/40 adversarial questions, versus 102/140 and 37/40 for lexical plus neighbors. The one-answer difference is too small to establish an accuracy advantage.
+
+Measured mock S3 storage including metadata and write history was about 26.2 MB for the three raw variants versus 50.4–50.5 MB for chunks. Each run had an independent $0.095 cap. Direct OpenAI Luna Flex answered and graded uncached prompts. All Qwen3 message, sentence and query embeddings came from the OpenRouter cache. The five trials together cost $0.136120374 incrementally. Cache sharing makes these costs unsuitable for estimating cold-start prices. All six raw variants reproduced their scores and traces byte for byte at zero spend.
+
+```powershell
+foreach ($v in 'raw-only','raw-lexical','raw-neighbors','raw-both','raw-chunks','raw-fused') {
+    go run ./cmd/locomo -focus-trial $v -limit 18 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Full LoCoMo validation of raw messages with lexical search and neighbors
+
+The 8 KiB trial uses the unchanged `raw-both` configuration from the 180-question pilot. It stores 5,882 raw message vectors, skips ingestion-time generation, adds BM25 ranks to Qwen3 vector ranks and promotes immediate neighbors of the top eight results. The focused baseline uses 6,803 message and episode vectors with compact facts. Both use the same Luna reader prompt and grader.
+
+| Questions | Focused baseline | Raw + lexical + neighbors | Gains / losses |
+|---|---:|---:|---:|
+| All | 1,607/1,986 (80.92%) | 1,568/1,986 (78.95%) | 79 / 118 |
+| Original pilot | 143/180 (79.44%) | 139/180 (77.22%) | 6 / 10 |
+| Outside the pilot | 1,464/1,806 (81.06%) | 1,429/1,806 (79.13%) | 73 / 108 |
+| Standard | 1,204/1,540 (78.18%) | 1,162/1,540 (75.45%) | 68 / 110 |
+| Multi-hop | 172/282 | 153/282 | 14 / 33 |
+| Temporal | 250/321 | 249/321 | 18 / 19 |
+| Open-domain | 49/96 | 51/96 | 6 / 4 |
+| Single-hop | 733/841 | 709/841 | 30 / 54 |
+| Adversarial | 403/446 | 406/446 | 11 / 8 |
+
+Raw combined scored lower in eight histories and tied two. The difference was −1.96 percentage points using unrounded scores. Resampling ten paired histories with replacement (10,000 draws, Python Random seed 42, weighted by question count) gave a 95% interval of −3.20 to −0.78 points. This reflects variation across histories only. Questions outside the pilot still share its ten histories.
+
+The full runner keeps repeated question text at each original position. Batch numbers 1–5 select question indices by remainder modulo five within each history. All original indices occurred exactly once. The zero-budget baseline replay matched all saved grades. A combined offline replay matched all raw batch answers, evidence and grades, including the pilot. All 135,088 displayed turns matched the source transcript by date, speaker and text. Mean evidence was 8,184 bytes and peak evidence was 8,192.
+
+| Batch | Questions | Raw correct | Accounted USD |
+|---|---:|---:|---:|
+| 1 | 400 | 323 | 0.059868714 |
+| 2 | 399 | 312 | 0.058451766 |
+| 3 | 398 | 315 | 0.059979815 |
+| 4 | 396 | 317 | 0.059541210 |
+| 5 | 393 | 301 | 0.058691662 |
+
+Each batch had a $0.095 cap. Incremental cost totaled $0.296533167 for 2,755 direct OpenAI GPT-6 Luna Flex calls, including grading. All OpenRouter Qwen3 embeddings were cached. Prior cache creation is excluded.
+
+Replay all questions locally with spending disabled. Batch 0 requires a zero budget.
+
+```powershell
+foreach ($v in 'control','raw-both') {
+    go run ./cmd/locomo -focus-trial $v -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Four changes to raw retrieval at 8 KiB
+
+Each trial starts from `raw-both` and retains 5,882 raw rows and one VECTOR8 embedding per row. Each uses the same GPT-6 Luna Flex reader and grader through OpenAI. Only Qwen3 embeddings use OpenRouter. The runner never passes reference answers, evidence labels or question categories to retrieval.
+
+- `raw-speaker` favors speakers named in the question and turns with a highly ranked adjacent message.
+- `raw-context` includes the preceding turn from the same session in the embedding input. The stored message and displayed text stay unchanged.
+- `raw-extract` keeps the first 16 turns intact and selects one original sentence per later turn using query overlap and sentence length, with a preference for statements.
+- `raw-route` uses the question wording to favor time expressions, alternate speakers or spread hits across sessions. Other questions expand four hits instead of eight.
+- `raw-combined` embeds with context, fuses vector and BM25 ranks, applies speaker and neighbor weighting, routes the results and finally extracts sentences.
+
+| Variant | Correct / graded | Accuracy | Focused on same IDs | Raw on same IDs | Accounted USD |
+|---|---:|---:|---:|---:|---:|
+| Speaker and neighbor weighting | 1,290/1,660 | 77.71% | 1,317 | 1,278 | 0.470016427 |
+| Previous-turn embeddings | 1,390/1,778 | 78.18% | 1,429 | 1,390 | 0.351523062 |
+| Sentence extraction | 481/721 | 66.71% | 508 | 487 | 0.469373479 |
+| Question routing | 477/695 | 68.63% | 499 | 484 | 0.469293417 |
+| All four | 1,577/1,986 | 79.41% | 1,607 | 1,568 | 0.328462712 |
+
+Only the combined trial finished all questions. Sixteen of 25 batches stopped at their spending guards. The four individual rows include every graded question recoverable from the prompt cache at the time of the audit. Missing grades are excluded. The subsets are uneven and depend on cache availability and processing order. On the 553 questions graded by all five variants, focused got 382 correct, raw 368, speaker 378, context 370, extraction 362, routing 360 and combined 371.
+
+Combined gained 110 answers and lost 101 against raw. Against focused it gained 83 and lost 113. The net difference was −20 multi-hop, −20 single-hop and +10 adversarial, with temporal and open-domain totals unchanged. A zero-budget replay matched all 1,986 evidence strings, answers and grades. Maximum evidence was 8,192 bytes.
+
+Each batch had a $0.095 cap. Across 25 attempts the runner accounted for $2.088669097, including retained reservations for uncertain failures. Successful calls totaled approximately $1.146, excluding earlier cache creation. The runner now releases reservations for explicit OpenAI Flex capacity rejections (`flex_unavailable`). Earlier reservations remain included.
+
+```powershell
+go run ./cmd/locomo -focus-trial raw-combined -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+### Speaker-aware ranking on focused retrieval at 8 KiB
+
+The `speaker` trial applies the same ranking as `raw-speaker` after focused message and episode rank fusion. It favors named speakers and messages with highly ranked adjacent turns. The original 16 verbatim slots, speaker filter for compact facts, chronological packing, reader and judge stay unchanged. Ingestion still requires generated facts, reused here from cache.
+
+| Questions | Focused | Focused + speaker | Gains / losses |
+|---|---:|---:|---:|
+| All | 1,607/1,986 (80.92%) | 1,589/1,986 (80.01%) | 60 / 78 |
+| Multi-hop | 172/282 | 173/282 | 15 / 14 |
+| Temporal | 250/321 | 250/321 | 12 / 12 |
+| Open-domain | 49/96 | 48/96 | 3 / 4 |
+| Single-hop | 733/841 | 725/841 | 21 / 29 |
+| Adversarial | 403/446 | 393/446 | 9 / 19 |
+
+The difference was −0.91 percentage points. Resampling ten paired histories with replacement (10,000 draws, Python Random seed 42, weighted by question count) gave a 95% interval of −2.18 to +0.28 points. The best fully evaluated raw variant above scored 1,577/1,986 without generation at ingestion.
+
+The first four batches used standard-tier GPT-6 Luna through OpenAI and stopped at the spending guard. A cache audit recovered 812 graded questions. After enabling Flex for this trial, batch five covered 393 questions and two disjoint batches covered the remaining 391 and 390. All seven batches had $0.095 caps. Accounted costs were $0.092031411, $0.093442604, $0.092883308, $0.091922414, $0.064675663, $0.061093667 and $0.059821315. Total accounted cost was $0.555870382 including retained reservations, with approximately $0.46014 in successful calls. All Qwen3 embeddings were cached.
+
+The control replay matched all original grades. The speaker replay matched all 1,986 evidence strings, answers and grades across the four disjoint result sets. Evidence peaked at 8,192 bytes.
+
+```powershell
+go run ./cmd/locomo -focus-trial speaker -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+### Evidence selection at 8 KiB
+
+These five trials change retrieval only. They share the library's 5,882 contextual message embeddings, BM25 and vector fusion, speaker and adjacent-turn weighting, GPT-6 Luna Flex reader and grader. Luna uses OpenAI directly. All Qwen3 embeddings were cached. No trial generates text during ingestion.
+
+- `raw-pack-selective` keeps eight turns verbatim, then keeps turns 9–24 intact for speakers named in the question. With no named speaker it keeps the original 16.
+- `raw-pack-sentences` adds at most one original sentence to shortened turns when it matches a content word or supplies adjacent numeric, timing or explanatory context.
+- `raw-pack-pairs` keeps an adjacent question and reply from different speakers together if the reply has at most 12 words or begins with a confirmation, denial or reference. Each pair competes for space at the stronger rank and must fit in full.
+- `raw-pack-simple` skips question routing and explicit neighbor promotion. The initial score still includes adjacent-turn rank.
+- `raw-pack-all` combines these changes. Intact pairs take precedence over shortening.
+
+| Method | Correct / 1,986 | Accuracy | Gains / losses vs library | Multi-hop | Temporal | Open | Single-hop | Adversarial | USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Historical focused | 1,607 | 80.92% | — | 172 | 250 | 49 | 733 | 403 | cached |
+| Prior library baseline | 1,577 | 79.41% | — | 152 | 250 | 49 | 713 | 413 | cached |
+| Speaker-selective | 1,593 | 80.21% | 64 / 48 | 155 | 257 | 50 | 722 | 409 | 0.326923354 |
+| Extra sentence | 1,575 | 79.31% | 53 / 55 | 148 | 250 | 47 | 722 | 408 | 0.325922039 |
+| Question and reply | 1,575 | 79.31% | 65 / 67 | 139 | 251 | 49 | 722 | 414 | 0.326448759 |
+| Simpler ranking | 1,589 | 80.01% | 65 / 53 | 154 | 248 | 48 | 734 | 405 | 0.328507058 |
+| All four | 1,586 | 79.86% | 85 / 76 | 149 | 254 | 47 | 728 | 408 | 0.324501661 |
+
+Speaker-selective compression gained 16 answers over the library and trailed the historical focused approach by 14. It improved eight histories out of ten. Its 95% paired bootstrap interval against the library spans −0.25 to +1.71 percentage points (10,000 resamples of ten histories, weighted by question count, Python Random seed 42). This is an exploratory result on the same histories used for development.
+
+Each method covered all question positions once over five disjoint batches. Across 25 batches with a $0.095 cap each, 13,915 direct OpenAI calls including grading cost $1.632302871 in total. The largest batch cost $0.066213468. Cache-only replays matched every evidence string and grade. Four repeated-question answers differed in wording between batch runs and the shared cache, once for pairs, twice for simpler ranking and once for all four. Peak evidence was 8,192 bytes for every method.
+
+```powershell
+foreach ($v in 'selective','sentences','pairs','simple','all') {
+    go run ./cmd/locomo -focus-trial "raw-pack-$v" -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+### Speaker-selective compression with simpler ranking
+
+The follow-up `raw-pack-duo` combines the selective window with simpler ranking and keeps single-sentence extraction. It skips question routing, explicit neighbor promotion and question-reply pairing. With the same 8 KiB budget it scored **1,584/1,986 (79.76%)**, including 1,178/1,540 standard and 406/446 adversarial answers. It gained 80 and lost 73 against the prior library baseline. It finished nine answers behind selective compression alone, five behind simpler ranking alone and 23 behind the historical focused baseline. The 95% paired history bootstrap interval against the library was −1.09 to +1.56 percentage points using the same procedure as above.
+
+Five disjoint batches cost $0.325645258 total, with a maximum of $0.066172371. Direct OpenAI Luna Flex handled reading and grading. All Qwen3 embeddings were cached. A zero-budget replay matched all evidence strings, answers and grades. Peak evidence was 8,192 bytes.
+
+```powershell
+go run ./cmd/locomo -focus-trial raw-pack-duo -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+### Earlier baselines
+
+Hybrid alternates raw turn and episode hits, starting with a turn, and deduplicates source messages before restoring chronological order. At 8 KiB it scored 1,519/1,986, gaining 99 and losing 48 answers versus episode sources. It improved on nine of ten conversations. At 16 KiB it scored 1,565/1,986, gaining 67 and losing 70. Average context sizes were 7,586 and 15,135 bytes. Both runs used direct OpenAI Luna and cached OpenRouter Qwen3 embeddings with a $0.095 cap per invocation. Initial parallel reads hit the reservation guard and resumed in smaller batches. Aggregate cost tracking for the interrupted batches is incomplete.
+
+Resampling the ten conversations with replacement in pairs across methods (10,000 draws, Python Random seed 42) gave 95% intervals for hybrid minus episode sources of +1.18 to +3.96 percentage points at 8 KiB and −1.09 to +0.89 at 16 KiB. These intervals reflect conversation sampling only.
+
+Among the original three methods, the smallest tested fixed window above 80% was 36 KiB. Raw turns required no LLM calls at ingestion and stored a Qwen3 vector per message. At 36 KiB they averaged 33,592 bytes of evidence and answered 1,605 questions correctly. Episode retrieval averaged 33,894 bytes and answered 1,611 correctly. Both answered 402/446 adversarial questions correctly. On standard questions alone they scored 1,203/1,540 and 1,209/1,540 respectively. Resampling all ten conversations together across methods 10,000 times gave a 95% interval of −0.92 to +1.52 percentage points for episodes minus turns. This captures variation across conversations only.
+
+The original 12 runs replayed with byte-identical contexts, answers and scores. The original grid, merge pilot and Decisions experiments used direct GPT-6 Luna and cached Qwen3 Embedding 8B vectors from OpenRouter. The largest single invocation in those experiments accounted for $0.094682 rounded up. Successful calls reported about $8.54 in total at configured prices. The conservative total was $11.69 including reservations retained after failed or interrupted calls. These figures exclude hybrid and previous cache generation and are not an invoice.
+
+### Message-level rank fusion at 8 KiB
+
+[MemLoc](https://arxiv.org/html/2609.07093v2) combines turn and event retrieval to find relevant passages. [Hindsight](https://arxiv.org/html/2512.12818v1) and [True Memory](https://arxiv.org/html/2605.04897v1) use reciprocal rank fusion across search results. This experiment borrows those ideas using the two Qwen3 rankings already available in hybrid. It adds no new index, model call or write step. It does scan and sort the retrieved candidates in memory.
+
+Each message gets 1/(60 + turn rank) plus 1/(60 + episode rank). Both ranks start at 1. Expand the ranked episodes into messages and assign every member of an episode the midpoint of its occupied positions. This puts both lists on a message scale and avoids favoring whichever turn came first in an episode. Pack individual messages by score and present them in time order. The reader and judge stay fixed.
+
+Fusion scored 1,541/1,986, gaining 88 and losing 66 compared with alternating hybrid. It improved on eight conversations. The paired 95% bootstrap interval for the gain was −0.15 to +2.36 percentage points using the same protocol as above. The biggest net changes were +17 temporal and +11 multi-hop. Fusion used 7,631 bytes on average. The largest context was 7,898 bytes.
+
+On 1,531 questions with valid evidence labels, all labeled speaker and message strings appeared in 1,283 fusion contexts (83.8%) versus 1,229 hybrid contexts (80.3%). This text match cannot distinguish identical repeated lines. Of 398 fusion errors on these questions, 233 already contained all labeled messages. Labels may omit relevant context.
+
+The notes variant adapts [LongMemEval's reading experiment](https://arxiv.org/html/2410.10813v1). It asks Luna for short dated facts with speaker attribution before the answer in one JSON response. Only the answer goes to the unchanged judge. It reuses the exact fusion contexts, keeping the 8 KiB cap on retrieved evidence. Notes consume extra output tokens. The first two conversations improved from 239 to 241 correct out of 304. The full set, including that pilot, reached 1,553/1,986. Notes gained 58 answers over fusion and lost 46. Relative to hybrid, the gain was 34 answers (+1.71 percentage points, paired bootstrap interval +0.23 to +3.15). Temporal and multi-hop each gained 17. On standard questions alone the result was 1,142/1,540 (74.16%).
+
+Fusion and notes replayed byte-identically with zero budget. At configured rates the runner accounted for $0.495 for fusion and $0.627 for notes including the pilot. Both used cached Qwen3 vectors from OpenRouter and direct OpenAI Luna. The largest invocation accounted for $0.06263 rounded up. These estimates exclude preexisting caches.
+
+### Contextual embeddings at 8 KiB
+
+At ingestion, Luna reads up to 20 dated turns from one session and suggests short hints for ambiguous references and dates. Only the search text sent to Qwen3 includes the hint. Table retains the original message, and the episode index, query embeddings, fusion rule, chronological packing, notes reader and judge are unchanged. Neither questions nor labels enter hint generation. The reader never sees the hints. This tests whether contextual embeddings select better evidence.
+
+Luna annotated 843 of 5,882 messages across 399 pages. A hint can be wrong, especially when nearby turns discuss similar events. Selection changed on 1,970 of 1,986 questions. Contexts averaged 7,626 bytes and peaked at 7,903 bytes. All labeled lines appeared for 1,295/1,531 questions (84.59%), up from 1,283 (83.80%). The net changes were +8 single-hop, +5 temporal, +3 open-domain and −4 multi-hop.
+
+Contextual embeddings scored 1,548/1,986 versus 1,553 for fusion with notes. They gained 47 answers and lost 52, a difference of −0.25 percentage points (paired conversation bootstrap interval −1.14 to +0.55). Multi-hop lost six, temporal gained two, open-domain lost one, single-hop lost two and adversarial gained two. The additional ingestion work did not improve overall accuracy.
+
+Direct OpenAI Luna generated the hints, notes, answers and grades. OpenRouter served Qwen3 embeddings only. The runner accounted for $0.8114 across all batches including $0.1913 for preparation, with a $0.095 per-invocation cap. One preparation batch stopped at $0.09305 rounded up and resumed from cache. Existing episode and query caches were reused. Contexts, answers and scores replayed byte-for-byte at zero budget.
+
+### Where evidence goes missing
+
+An offline diagnostic on 1,531 questions with valid evidence labels checked whether all labeled messages were selected. At 8 KiB, independent turns covered 75.2% and episode sources covered 76.4%. Including one neighboring message on either side of each matched turn within the same session reduced coverage to 72.7%. Alternating hits from both rankings, counting each message only once, covered 80.3%. These are evidence measurements only. At 36 KiB, 266 of the 327 incorrect source answers with labels already included all labeled messages. Labels can be incomplete, and the run omitted images.
+
+### Decisions
+
+The [OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions) chose a representation and window given only the question. It picked 4 or 8 KiB for 1,976 questions and scored 1,407/1,986 (70.8%). Choosing only the representation with a fixed 16 KiB window scored 1,555/1,986, below the 1,568 for episode-sourced messages.
+
+For a second experiment, Decisions sees the question and initial answer. It decides whether to keep the answer or read the 36 KiB source context instead. Each review run had one refusal, which retained the initial answer. Neither decision sees the reference, category, evidence labels or grades. These are policy replays using the exact saved answers and grades for each route. They measure evidence volume and accuracy, not live latency.
+
+| Initial representation and budget | Wider reads | Correct | Accuracy | Mean total evidence |
+|---|---:|---:|---:|---:|
+| Episode sources, 8 KiB | 760 | 1,567 | 78.9% | 20.0 KiB |
+| Episode sources, 16 KiB | 696 | 1,611 | 81.1% | 26.3 KiB |
+| Episode sources, 8 or 16 KiB | 731 | 1,592 | 80.2% | 23.1 KiB |
+| Episode sources, fixed 36 KiB | 0 | 1,611 | 81.1% | 33.1 KiB |
+| Independent turns, 16 KiB | 678 | 1,567 | 78.9% | 25.9 KiB |
+
+The 16 KiB review recovered 58 answers and lost 15. The exploratory mixed policy starts at 8 KiB when the question-only decision requests the smallest window, and 16 KiB otherwise. It clears the target by only three answers. Evidence volume includes both reader inputs on retries and excludes prompts, responses and Decisions overhead. All retry policies can still require a 36 KiB read.
+
+An earlier version of Memo used Luna chat completions to merge related episodes. On the first two histories (304 questions, 8 KiB), enabling it reduced summary accuracy from 228 to 174 correct and source accuracy from 221 to 139. The runner reused cached decisions. Keeping whole merged items can exclude large ones entirely.
+
+### Reproduction
+
+With the dataset and caches present, use the following PowerShell commands from the repository root. Each controlled configuration has separate context, answer and score files. The original five-way results remain intact.
+
+```powershell
+foreach ($size in 4, 8, 16, 36) {
+    foreach ($method in 'episodes', 'sources', 'turns', 'hybrid') {
+        if ($method -eq 'hybrid' -and $size -notin 8, 16) { continue }
+        foreach ($phase in '-prepare', '-read', '-judge') {
+            go run ./cmd/locomo -openai -n 0 -budget 0 -mode $method -kib $size $phase
+            if ($LASTEXITCODE) { throw "Failed $method $size $phase" }
+        }
+    }
+}
+foreach ($phase in '-prepare', '-read', '-judge') {
+    go run ./cmd/locomo -openai -n 0 -budget 0 -mode fusion -kib 8 $phase
+    if ($LASTEXITCODE) { throw "Failed fusion $phase" }
+    go run ./cmd/locomo -openai -n 0 -budget 0 -mode contextual -kib 8 $phase
+    if ($LASTEXITCODE) { throw "Failed contextual $phase" }
+    foreach ($method in 'distilled', 'focused') {
+        go run ./cmd/locomo -openai -n 0 -budget 0 -mode $method -kib 8 $phase
+        if ($LASTEXITCODE) { throw "Failed $method $phase" }
+    }
+}
+foreach ($phase in '-read', '-judge') {
+    go run ./cmd/locomo -openai -n 0 -budget 0 -mode notes -kib 8 $phase
+    if ($LASTEXITCODE) { throw "Failed notes $phase" }
+}
+go run ./cmd/locomo -openai -n 0 -budget 0 -decisions
+go run ./cmd/locomo -openai -n 0 -budget 0 -decisions -mode sources -kib 8
+go run ./cmd/locomo -openai -n 0 -budget 0 -decisions -mode sources -kib 16
+go run ./cmd/locomo -openai -n 0 -budget 0 -decisions -mode turns -kib 16
+python cmd/locomo/grid.py
+```
+
+The merge pilot is historical. The current runner creates immutable episodes.
+
+## Source messages
+
+The `sources` experiment uses the existing unmerged Table bank. Qwen3 ranks the episodes through `Bank.Recall`. In rank order, the runner takes each episode's original messages if the whole group fits. It reserves 36 KiB per question, counting a date per message, then restores dialogue order and prints a date once per day. The reader saw 33,894 bytes on average. No extra index, reranker or change to the library was needed.
+
+The reader checks speaker attribution, distinguishes a hypothetical question from an unsupported premise, and uses the conversation dates for relative times. A 20 KiB pilot scored 73/100 on the fixed development questions. Increasing the ceiling to 36 KiB with the same prompt scored 77/100. The following full run includes the development questions.
+
+| Text-only LoCoMo | Correct | Accuracy |
+|---|---:|---:|
+| Multi-hop | 183/282 | 64.9% |
+| Temporal | 255/321 | 79.4% |
+| Open-domain | 46/96 | 47.9% |
+| Single-hop | 725/841 | 86.2% |
+| Standard (categories 1–4) | 1,209/1,540 | 78.5% |
+| Adversarial | 402/446 | 90.1% |
+| **All** | **1,611/1,986** | **81.1%** |
+
+GPT-6 Luna read and graded each question independently with the existing rubric, one candidate per judge prompt. The judge saw only the question, reference and candidate. As in the five-way run, unsupported adversarial premises use the abstention reference unless the dataset supplies an answer. All 1,986 entries retain their original weight, including repeated prompts. This is a local model-judged result. The context budget, reader prompt and judge candidate set all differ from the 4 KiB comparison, so the score difference cannot be attributed to retrieval alone.
+
+The experiment draws on [MAPE's raw-evidence ablation](https://arxiv.org/pdf/2611.17068#page=16) and [chronological presentation after relevance selection](https://arxiv.org/pdf/2612.40094#page=5). Here selection operates on whole episodes.
+
+### Reproduce from cache
+
+```sh
+go run ./cmd/locomo -mode sources -openai -n 0 -prepare -budget 0
+go run ./cmd/locomo -mode sources -openai -n 0 -read -budget 0
+go run ./cmd/locomo -mode sources -openai -n 0 -judge -budget 0
+```
+
+The offline replay rebuilt all ten contexts and answer sets plus `.locomo/qa/locomo-sources-10.scores` byte for byte. It requires the local model cache and dataset. For a paid run use `-budget 0.095` per invocation. On a warm embedding and episode cache, increase `-read -limit` by five questions per history at a time to populate the response cache, then omit `-limit` to save the complete answer sets. If a budget check stops a phase, the same command can reuse completed calls. Each invocation has a separate allowance.
+
+New Luna calls went directly to OpenAI. Qwen3 Embedding 8B vectors from OpenRouter and previous Luna episode summaries were cached. One counting question exhausted the initial 1,024-token output allowance, so the remaining uncached reader calls used the usual 4,096-token ceiling. The runner accounted for about $1.84 across pilots, reading and grading, including retained reservations on interrupted runs. The maximum accounted in a single run was $0.09431 rounded up. This is client-side accounting, not an invoice.
+
+## Relative dates and chronological packing
+
+`go run ./cmd/locomo -packing -openai -budget 0.09` compares four ways to present the same vector-ranked episodes on the 100 development questions. All variants count dates and annotations toward the 4,096-byte limit.
+
+| Variant | Standard /80 | Temporal /21 | Adversarial /20 | All /100 | Gains | Losses |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 53 | 14 | 16 | 69 | — | — |
+| Date annotations | 52 | 13 | 14 | 66 | 0 | 3 |
+| Chronological packing | 54 | 15 | 16 | 70 | 3 | 2 |
+| Both | 52 | 14 | 16 | 68 | 2 | 3 |
+
+Temporal questions are a subset of standard questions. For single-day episodes, the date rule keeps the original narrative and adds calendar dates for yesterday, tomorrow and adjacent days, weeks, months and years. It assumes the episode date is the anchor and weeks start on Monday. Chronological packing selects whole episodes in relevance order, skips ones too large for the remaining space, then sorts by start time.
+
+Chronological packing gained one temporal answer and traded two adversarial gains for two losses. The sample gives little reason to change the default. Four baseline verdicts differed from the context size experiment despite the same total score. Compare the four variants within this run.
+
+The 374 new direct OpenAI GPT-6 Luna calls cost $0.047478018 by the runner's accounting. All Qwen3 embeddings were cached. Replacing `-budget 0.09` with `-budget 0` reproduced `.locomo/packing.json` byte for byte.
+
+## Reranking at 4 KiB
+
+`go run ./cmd/locomo -rerank -openai -budget 0.09` compares vector order with one GPT-6 Luna ranking call per question on the same 100 questions as the context size experiment. Luna sees the first 20 dated episode summaries and selects relevant records in priority order. The runner moves those records to the front and leaves all others in vector order. Both readers receive up to 4,096 bytes of summaries. The ranking prompt is additional input outside that allowance.
+
+| Question type | Vector | Reranked | Gains | Losses |
+|---|---:|---:|---:|---:|
+| Multi-hop | 10/20 | 13/20 | 3 | 0 |
+| Temporal | 13/21 | 14/21 | 1 | 0 |
+| Open-domain | 3/9 | 3/9 | 0 | 0 |
+| Single-hop | 24/30 | 23/30 | 0 | 1 |
+| Adversarial | 16/20 | 15/20 | 2 | 3 |
+| Overall | 66/100 | 68/100 | 6 | 4 |
+
+Three histories improved, three declined and four tied. Luna judged the paired answers anonymously. Seven control verdicts differed from the context size run with a different candidate set (66 versus 69 correct). The two-answer gain is too small to justify a ranking call by default.
+
+The runner accounted for $0.045937504 across 222 new direct OpenAI Luna calls including ranking, reading and judging. All Qwen3 embeddings were cached. Replacing `-budget 0.09` with `-budget 0` reproduced `.locomo/rerank.json` byte for byte.
+
+## Context size
+
+`go run ./cmd/locomo -windows -openai -budget 0.09` compares the same 100 development questions using one ranked list of unmerged episodes per question. The reader gets whole dated summaries up to each UTF-8 byte limit. Adaptive uses the 4 KiB answer unless it starts with “Not enough information” after trimming whitespace and ignoring case. It then takes the 16 KiB answer already generated for the comparison.
+
+| Context | Standard /80 | Adversarial /20 | All /100 | Gains | Losses |
+|---|---:|---:|---:|---:|---:|
+| 4 KiB | 54 | 15 | 69 | — | — |
+| 8 KiB | 56 | 14 | 70 | 4 | 3 |
+| 16 KiB | 57 | 11 | 68 | 5 | 6 |
+| Adaptive | 55 | 12 | 67 | 1 | 3 |
+
+Multi-hop scores rose from 10/20 to 12/20 and 13/20 as the fixed window grew. Adaptive retried 17 times, recovering one temporal answer and losing three correct adversarial abstentions. The one-answer advantage at 8 KiB is too small to justify changing the default.
+
+Luna graded distinct answers together anonymously. The 4 KiB score varies with the judge's candidate set, so compare within this run. The 285 new direct OpenAI GPT-6 Luna calls cost $0.068223 by the runner's accounting. Qwen3 embeddings were cached. Replaying with `-budget 0` reproduced `.locomo/windows.json` byte for byte.
+
+## Replacing summaries with original messages
+
+`go run ./cmd/locomo -compose -openai -limit 50 -budget 0.09` compares 50 distinct questions per history against saved unmerged Memo answers. For questions starting with a date, duration or quotation pattern, the runner takes the first 20 vector hits and replaces each matching summary with its highest-scoring original message, speaker and date. It keeps unmatched summaries, vector order and the 4 KiB limit. Other questions use the usual summary context.
+
+| Paired sample | Summaries | Replacement |
+|---|---:|---:|
+| All questions | 353/500 (70.6%) | 340/500 (68.0%) |
+| Questions matching the rule | 50/78 | 37/78 |
+| Temporal category | 51/81 | 40/81 |
+| Usual development sample | 65/100 | 61/100 |
+
+These subsets overlap. Replacement gained five answers and lost 18. Keep summaries as the default. This tests message selection within retrieved episodes only. Independently indexed turns can retrieve other messages.
+
+Luna graded both answers together anonymously. The 557 new direct OpenAI Luna calls cost $0.034466 by the runner's accounting. All Qwen vectors were cached. Replacing `-budget 0.09` with `-budget 0` reproduced `.locomo/compose.json` byte for byte.
+
+## Episode generation
+
+The experimental `-facts` prompt asks Luna for short, attributed facts, exact names and quantities, explicit corrections and a distinction between plans and completed events. The reader, Qwen model, vector ranking and 4 KiB context budget stay fixed. The original prompt remains the default.
+
+| Paired answer score | Baseline | Factual |
+|---|---:|---:|
+| Multi-hop | 8/15 | 6/15 |
+| Temporal | 15/21 | 16/21 |
+| Open-domain | 0/3 | 0/3 |
+| Single-hop | 28/35 | 30/35 |
+| Adversarial | 25/26 | 20/26 |
+| Overall | 76/100 | 72/100 |
+
+The first four histories required 145 generation pages. Their 40 questions from the usual development sample scored 28 versus 27. To reuse the regenerated episodes, we added the next 15 distinct questions in hash order per history. These extra 60 scored 48 versus 45. This four-history sample differs from the default ten-history sample. Each question used the saved Memo answer and a new answer, graded together anonymously by Luna. The factual prompt gained six answers and lost ten, with the largest drop on unsupported premises.
+
+| Retrieval on 580 labeled questions | Baseline | Factual |
+|---|---:|---:|
+| Recall@1 | 52.1% | 54.4% |
+| Recall@5 | 77.2% | 80.2% |
+| Recall@10 | 86.6% | 87.3% |
+| MRR@10 | 0.688 | 0.709 |
+| Recall@4KiB | 82.0% | 83.2% |
+
+Retrieving more labeled turns did not improve overall answer accuracy in this sample. Both retrieval runs used the cache. The initial OpenRouter run accounted for $0.077114 including Qwen. Direct OpenAI Luna reading and judging for the additional questions accounted for $0.011554 at [standard token rates](https://developers.openai.com/api/docs/pricing), before credits. Total accounted cost was $0.08867. The full paired result reproduced byte for byte offline.
+
+```sh
+go run ./cmd/locomo -facts -only conv-26,conv-30,conv-41,conv-42 -limit 25 -openai -budget 0
+go run ./cmd/locomo -qwen -n 4 -budget 0
+go run ./cmd/locomo -facts -qwen -n 4 -budget 0
+```
+
+Omit `-limit 25` to replay just the original 40. Answer comparisons require saved `.locomo/qa/episodes-*.answers` files and write per-question verdicts to `.locomo/facts.json`.
+
+## Retrieval experiments
+
+`go run ./cmd/locomo -compare` tests the same 100 development questions with GPT-6 Luna reading and judging. Each variant gets 4 KiB of context. Each individual change starts from the vector-ranked, summary-only control. Gains and losses count questions that changed from incorrect to correct or vice versa relative to that control.
+
+| Variant | All /100 | Standard /80 | Adversarial /20 | Gains | Losses |
+|---|---:|---:|---:|---:|---:|
+| Control | 67 | 51 | 16 | — | — |
+| Append all original messages per episode | 55 | 37 | 18 | 5 | 17 |
+| Hybrid ranking | 67 | 50 | 17 | 6 | 6 |
+| Append one matching message per episode | 60 | 45 | 15 | 2 | 9 |
+| Prefer distinct dates | 63 | 47 | 16 | 2 | 6 |
+| Hybrid + one match + distinct dates | 63 | 49 | 14 | 5 | 9 |
+
+Hybrid ranking combines vector and keyword ranks using reciprocal rank fusion. The keyword score favors matches on rare question words in the original messages. The selective variant appends the highest-scoring message only if its score is positive. Date diversity delays repeats of the same UTC day. Adding messages leaves less room for other episodes. None of the changes improved overall accuracy, so the default reader still uses summaries alone.
+
+The same cached control answers scored 65/100 in the default run below and 67/100 here. Luna grades distinct anonymous answers together, and the candidate set changed. Compare scores within each run. This small sample does not establish a general improvement.
+
+The comparison reused the summaries and Qwen vectors. It made 546 new Luna calls for $0.06767842 total. New reader and judge calls were capped at 1,024 output tokens. Replaying with `-compare -budget 0` reproduced the same per-question results in `.locomo/comparison.json` with zero calls.
+
+## Default development run
+
+`go run ./cmd/locomo` selects ten distinct questions per history by a stable hash of the history ID and question. It targets two multi-hop, two temporal, one open-domain, three single-hop and two adversarial questions. When a category runs short, the next distinct question fills the slot. This is a development sample, so compare it separately from the full evaluation.
+
+| Reader | Correct | New reader cost |
+|---|---:|---:|
+| GPT-6 Luna | 65/100 | $0.00 cached |
+| Mistral 5 Nano | 67/100 | $0.01255 reported |
+
+With `-nano`, both readers see the same unmerged Memo contexts. Luna judges the anonymous candidates alongside any saved baselines. The Nano experiment used about $0.01237 in additional reported grading costs. The price comparison is limited because Luna's reader outputs were already cached. Both scores reproduced with `-nano -budget 0`.
+
+## Answer accuracy
+
+| Benchmark | Questions | Raw turns | Fixed chunks | Memo | Memo with merging | Full context |
+|---|---:|---:|---:|---:|---:|---:|
+| LoCoMo, categories 1–4 | 1,540 | 66.4% | 32.9% | 66.4% | 39.9% | 82.2% |
+| LoCoMo, adversarial | 446 | 76.5% | 84.8% | 79.8% | 86.8% | 69.7% |
+| LoCoMo, all | 1,986 | 68.7% | 44.5% | 69.4% | 50.5% | 79.4% |
+| LongMemEval Oracle pilot | 60 | 66.7% | 41.7% | 80.0% | 73.3% | 90.0% |
+| ConvoMem pilot | 60 | 81.7% | 63.3% | 80.0% | 71.7% | 86.7% |
+
+On standard LoCoMo questions, raw turns answered 1,023 correctly and unmerged Memo answered 1,022. Memo alone got 171 right, raw turns alone got 172 right. Resampling the ten conversations together across methods 10,000 times gave a 95% interval of −2.1 to +1.9 percentage points for Memo minus turns. The interval captures variation across conversations only. Memo's higher evidence recall did not translate into a clear answer advantage.
+
+The retired merging approach lost 407 correct answers compared with unmerged Memo. The first merged episode exceeded the budget for 413 of 1,540 standard questions, compared with zero unmerged episodes. Only 131 of those 413 answers were correct. Clipping may explain part of the gap. Measuring its effect requires a separate run with more space.
+
+| LoCoMo breakdown | Questions | Raw turns | Fixed chunks | Memo | Memo with merging | Full context |
+|---|---:|---:|---:|---:|---:|---:|
+| Multi-hop | 282 | 38.7% | 11.7% | 42.2% | 22.0% | 65.2% |
+| Temporal | 321 | 70.1% | 23.4% | 63.9% | 40.8% | 83.8% |
+| Open domain | 96 | 42.7% | 29.2% | 37.5% | 26.0% | 51.0% |
+| Single-hop | 841 | 77.1% | 44.0% | 78.7% | 47.2% | 90.8% |
+
+The supplemental [LoCoMo token F1](https://github.com/snap-research/locomo/blob/main/task_eval/evaluation.py) calculation for categories 1–4 gave 40.8%, 21.3%, 38.9%, 25.4% and 48.0% in the same column order. It measures lexical overlap and penalizes verbose answers. Mean evidence sizes were 4,024, 2,821, 3,792, 2,940 and 79,272 bytes respectively.
+
+The reader answered each question independently. The judge saw the question, the reference and a shuffled set of distinct answers. It received no system names, retrieved text or evidence labels. Identical answers received identical grades. Both roles used GPT-6 Luna through OpenRouter. These are single-run model judgments, so the reader and judge may share biases.
+
+## Test conditions
+
+- Raw turns index one speaker and message per result. Fixed chunks group up to 20 turns without crossing a session. Memo partitions the same pages into episodes using Luna. The merged variant also asks Luna whether each episode continues an earlier activity, then regenerates merged narratives from dated fragments. The benchmark uses numbered candidates to make decisions reusable across generated row IDs.
+- All four retrieval approaches use Qwen3 Embedding 8B at 4,096 dimensions, Table VECTOR8 cosine ranking and the same query instruction. The input budget is 4,096 UTF-8 bytes including dates. Take whole results in rank order. When even the first result exceeds the budget, use its longest valid UTF-8 prefix. Full context receives the entire dated text history.
+- The reader sees a single question and its records. Each history uses a separate bank. Images and image captions are omitted. The benchmark uses cached responses keyed by model and prompt. It preserves the reader's outputs locally under `.locomo/qa` for inspection.
+- Repeated questions retain their original weight. Identical reader prompts share one answer. A long merge failed validation during ingestion, so the generation ceiling for rewriting merged narratives was raised from 4,096 to 12,288 output tokens. The reader budget stayed fixed.
+- [LoCoMo](https://github.com/snap-research/locomo) covers all 1,986 questions in ten conversations. The main comparison uses the 1,540 questions in categories 1–4, including nine without usable source labels. For adversarial questions the judge accepts abstention or a correction when no explicit reference exists. The two explicit references take precedence. This differs from the upstream multiple-choice setup.
+- [LongMemEval Oracle](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) uses the first ten examples per question type in file order. Sessions are sorted by timestamp and the question date is supplied. Oracle provides evidence sessions without the long distractor history of LongMemEval-S.
+- [ConvoMem](https://huggingface.co/datasets/Salesforce/ConvoMem) uses ten questions per category from the evidence-only files. The loader takes up to five from the last file in lexical order and fills the remainder from the first. The benchmark uses only the supplied conversations, with synthetic dates to preserve sequence order. It adds no distractors. Both 60-question pilots are exploratory and use the same judge as LoCoMo.
+
+## Published comparison
+
+The GPT-4o-mini rows of [MEMOIR, Table 1](https://arxiv.org/pdf/2611.07631#page=7) report the following mean answer accuracies. These systems used a different model and top-15 retrieval. The published scores cannot establish a head-to-head ranking against the local runs.
+
+| Benchmark | MemoryBank | A-MEM | Zep | Mem0 | Mem0 Graph | MemOS | LiCoMemory |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| LoCoMo | 31.50% | 48.59% | 44.76% | 54.68% | 56.96% | 58.30% | 57.20% |
+| LongMemEval-S | 35.40% | 55.00% | 58.60% | 62.60% | 64.80% | 51.20% | 73.80% |
+
+## Reproduction
+
+Use Go 1.27, Python 3.10+ and NLTK for the supplemental token score. Download LoCoMo as in the [README](README.md#locomo-retrieval-benchmark). Set `OPENROUTER` in the environment or root `.env`. The following full evaluation uses separate invocations, each with its own $0.10 ceiling. Uncached phases may stop before finishing. To replay without spending, add `-budget 0` to every Go command.
+
+```powershell
+python cmd/locomo/pilots.py
+foreach ($dataset in 'locomo','oracle','convo') {
+    foreach ($mode in 'turns','chunks','episodes','full') {
+        go run ./cmd/locomo -dataset $dataset -mode $mode -prepare -n 0
+        if ($LASTEXITCODE) { throw 'Context preparation failed' }
+        go run ./cmd/locomo -dataset $dataset -mode $mode -read -n 0
+        if ($LASTEXITCODE) { throw 'Reader failed' }
+    }
+    go run ./cmd/locomo -dataset $dataset -judge -n 0
+    if ($LASTEXITCODE) { throw 'Grading failed' }
+}
+python cmd/locomo/report.py
+```
