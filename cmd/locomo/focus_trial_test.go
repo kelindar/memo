@@ -68,21 +68,30 @@ func TestAggregateQuery(t *testing.T) {
 }
 
 func TestTrialBatches(t *testing.T) {
-	// All questions have the same text. Every position must still be scored.
-	s := sample{QA: make([]question, 17)}
-	seen := make([]int, len(s.QA))
-	for batch := 1; batch <= 5; batch++ {
-		indices, _ := trialIndices(s, 0, batch)
-		for _, i := range indices {
-			assert.Equal(t, batch, i%5+1)
-			seen[i]++
-		}
-	}
-	all, tag := trialIndices(s, 0, 0)
-	assert.Equal(t, "batch0", tag)
-	assert.Len(t, all, len(s.QA))
-	for i, v := range all {
-		assert.Equal(t, i, v)
-		assert.Equal(t, 1, seen[i])
+	for _, tc := range []struct {
+		variant string
+		count   int
+	}{{"library", 5}, {"raw-next-preserve", 20}} {
+		t.Run(tc.variant, func(t *testing.T) {
+			batches := trialBatches(tc.variant)
+			assert.Equal(t, tc.count, batches)
+			// All questions have the same text. Every position must still be scored.
+			s := sample{QA: make([]question, 47)}
+			seen := make([]int, len(s.QA))
+			for batch := 1; batch <= batches; batch++ {
+				indices, _ := trialIndices(s, 0, batch, batches)
+				for _, i := range indices {
+					assert.Equal(t, batch, i%batches+1)
+					seen[i]++
+				}
+			}
+			all, tag := trialIndices(s, 0, 0, batches)
+			assert.Equal(t, "batch0", tag)
+			assert.Len(t, all, len(s.QA))
+			for i, v := range all {
+				assert.Equal(t, i, v)
+				assert.Equal(t, 1, seen[i])
+			}
+		})
 	}
 }

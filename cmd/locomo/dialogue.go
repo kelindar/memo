@@ -55,6 +55,14 @@ func selectSentences(text string, query []string, expand bool) string {
 	if len(parts) < 2 {
 		return text
 	}
+	best := bestSentence(parts, query)
+	if !expand {
+		return parts[best]
+	}
+	return expandSentence(parts, query, best)
+}
+
+func bestSentence(parts, query []string) int {
 	best, value := 0, -1
 	for i, part := range parts {
 		words := terms(part)
@@ -71,9 +79,20 @@ func selectSentences(text string, query []string, expand bool) string {
 			best, value = i, score
 		}
 	}
-	if !expand {
-		return parts[best]
+	return best
+}
+
+func sentenceWindow(text string, query []string) string {
+	parts := sentences(text)
+	if len(parts) < 3 {
+		return text
 	}
+	best := bestSentence(parts, query)
+	start := max(0, best-1)
+	return strings.Join(parts[start:start+2], " ")
+}
+
+func expandSentence(parts, query []string, best int) string {
 	// Add one more matching sentence, or a neighboring date or explanation.
 	second, priority := -1, 0
 	for i, part := range parts {
@@ -149,8 +168,12 @@ func routeDialogue(hits []candidate, words []string) {
 }
 
 func packDialogue(hits []candidate, words []string, variant string) string {
+	return packMessages(compressDialogue(hits, words, variant), false, 8192, false, false)
+}
+
+func compressDialogue(hits []candidate, words []string, variant string) []candidate {
 	named := func(m memo.Message) bool { return slices.Contains(words, strings.ToLower(m.Speaker)) }
-	selective := (variant == "raw-pack-selective" || variant == "raw-pack-duo" || variant == "raw-pack-all") && slices.ContainsFunc(hits, func(h candidate) bool { return named(h.message) })
+	selective := (nextTrial(variant) || variant == "raw-pack-selective" || variant == "raw-pack-duo" || variant == "raw-pack-all") && slices.ContainsFunc(hits, func(h candidate) bool { return named(h.message) })
 	expand := variant == "raw-pack-sentences" || variant == "raw-pack-all"
 	var pairs map[int]int
 	if variant == "raw-pack-pairs" || variant == "raw-pack-all" {
@@ -175,13 +198,17 @@ func packDialogue(hits []candidate, words []string, variant string) string {
 		if selective {
 			full = i < 8 || i < 24 && named(h.message)
 		}
-		if !full {
+		if !full && h.fact != "" && (variant == "raw-next-sentence-excerpt" || variant == "raw-next-sentence-both" || variant == "raw-next-sentence-gate") {
+			h.message.Text = h.fact
+		} else if !full && (variant == "raw-next-window" || variant == "raw-next-joint") {
+			h.message.Text = sentenceWindow(h.message.Text, words)
+		} else if !full {
 			h.message.Text = selectSentences(h.message.Text, words, expand)
 		}
 		h.fact = h.message.Text
 		packed = append(packed, h)
 	}
-	return packMessages(packed, false, 8192, false, false)
+	return packed
 }
 
 // Pair disjoint turns in relevance order. LoCoMo numbers turns within a

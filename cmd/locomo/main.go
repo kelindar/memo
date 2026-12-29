@@ -43,22 +43,24 @@ const budget = 4096
 var luna = regexp.MustCompile("^" + model + "(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$")
 
 type router struct {
-	lunaFlex        bool
-	terraCalls      int
-	terraCost       float64
-	openAI          string
-	compare         bool
-	blocked         bool
-	limit, charged  int64 // nanodollars, including outstanding and uncertain requests
-	nanoCalls       int
-	nanoCost        float64
-	prompts         singleflight.Group
-	batches, tokens int
-	embeddingCost   float64
-	mu              sync.Mutex
-	key             string
-	calls           int
-	cost            float64
+	preserveCalls, candidates, restored, refused int
+	preserveCost                                 float64
+	lunaFlex                                     bool
+	terraCalls                                   int
+	terraCost                                    float64
+	openAI                                       string
+	compare                                      bool
+	blocked                                      bool
+	limit, charged                               int64 // nanodollars, including outstanding and uncertain requests
+	nanoCalls                                    int
+	nanoCost                                     float64
+	prompts                                      singleflight.Group
+	batches, tokens                              int
+	embeddingCost                                float64
+	mu                                           sync.Mutex
+	key                                          string
+	calls                                        int
+	cost                                         float64
 }
 
 func (r *router) generate(ctx context.Context, prompt string) (string, error) {
@@ -376,6 +378,10 @@ type sample struct {
 }
 
 func (s sample) messages(session int) ([]memo.Message, error) {
+	return s.transcript(session, false)
+}
+
+func (s sample) transcript(session int, captions bool) ([]memo.Message, error) {
 	key := fmt.Sprintf("session_%d", session)
 	var date string
 	if err := json.Unmarshal(s.Conversation[key+"_date_time"], &date); err != nil {
@@ -387,6 +393,7 @@ func (s sample) messages(session int) ([]memo.Message, error) {
 	}
 	var turns []struct {
 		ID            string `json:"dia_id"`
+		Caption       string `json:"blip_caption"`
 		Speaker, Text string
 	}
 	if err := json.Unmarshal(s.Conversation[key], &turns); err != nil {
@@ -394,6 +401,9 @@ func (s sample) messages(session int) ([]memo.Message, error) {
 	}
 	var messages []memo.Message
 	for i, t := range turns {
+		if caption := strings.TrimSpace(t.Caption); captions && caption != "" {
+			t.Text += " [Image caption: " + caption + "]"
+		}
 		messages = append(messages, memo.Message{ID: t.ID, At: at.Add(time.Duration(i) * time.Nanosecond), Speaker: t.Speaker, Text: t.Text})
 	}
 	return messages, nil
@@ -709,13 +719,13 @@ func run(ctx context.Context, r *router) error {
 	limit := flag.Int("limit", 0, "questions per history for -read, -compose or -facts (10 by default for experiments)")
 	dataset := flag.String("dataset", "locomo", "locomo, oracle, convo or actions")
 	only := flag.String("only", "", "comma-separated history IDs for a QA subset")
-	variants := []string{"library", "control", "speaker", "lexical", "dates", "both", "multihop", "captions", "factvectors", "entities", "relations", "diversify", "aggregate", "second", "atomic", "consolidated", "episode-memory", "fact-only", "raw-only", "raw-lexical", "raw-neighbors", "raw-both", "raw-chunks", "raw-fused", "raw-speaker", "raw-context", "raw-extract", "raw-route", "raw-combined", "raw-pack-selective", "raw-pack-sentences", "raw-pack-pairs", "raw-pack-simple", "raw-pack-duo", "raw-pack-all"}
-	trialBatch := flag.Int("trial-batch", -1, "full focus trial: 1-5 for disjoint batches or 0 for all questions from cache")
+	variants := []string{"library", "control", "speaker", "lexical", "dates", "both", "multihop", "captions", "factvectors", "entities", "relations", "diversify", "aggregate", "second", "atomic", "consolidated", "episode-memory", "fact-only", "raw-only", "raw-lexical", "raw-neighbors", "raw-both", "raw-chunks", "raw-fused", "raw-speaker", "raw-context", "raw-extract", "raw-route", "raw-combined", "raw-pack-selective", "raw-pack-sentences", "raw-pack-pairs", "raw-pack-simple", "raw-pack-duo", "raw-pack-all", "raw-next-pool", "raw-next-reader", "raw-next-adaptive", "raw-next-expand", "raw-next-all", "raw-next-window", "raw-next-caption", "raw-next-synthesis", "raw-next-joint", "raw-next-preserve", "raw-next-plan-expand", "raw-next-plan-split", "raw-next-plan-dates", "raw-next-plan-recall", "raw-next-plan-all", "raw-next-sentence-rank", "raw-next-sentence-excerpt", "raw-next-sentence-both", "raw-next-sentence-gate"}
+	trialBatch := flag.Int("trial-batch", -1, "full focus trial: 1-5 (1-20 for raw-next-preserve) for disjoint batches or 0 for all questions from cache")
 	experiment := flag.String("focus-trial", "", "paired 8 KiB trial: "+strings.Join(variants, ", "))
 	challenge := flag.String("challenge", "", "run a diagnostic: oracle, oracle-multihop, adjacent, terra, audit, turns, sentences, semantic, parent, reader, probes, localize, compact, validation")
 	flag.Parse()
-	if *trialBatch < -1 || *trialBatch > 5 || (*trialBatch >= 0 && (*experiment == "" || *limit != 0 || (*trialBatch == 0 && *spend != 0))) {
-		return errors.New("use -trial-batch 1..5 with -focus-trial and no -limit, or batch 0 with -budget 0")
+	if *trialBatch < -1 || *trialBatch > trialBatches(*experiment) || (*trialBatch >= 0 && (*experiment == "" || *limit != 0 || (*trialBatch == 0 && *spend != 0))) {
+		return fmt.Errorf("use -trial-batch 1..%d with -focus-trial and no -limit, or batch 0 with -budget 0", trialBatches(*experiment))
 	}
 	if *challenge != "" && (!slices.Contains([]string{"oracle", "oracle-multihop", "adjacent", "terra", "audit", "turns", "sentences", "semantic", "parent", "reader", "probes", "localize", "compact", "validation"}, *challenge) || *experiment != "" || *mode != "focused" || *kib != 8 || !*read || !*direct || *dataset != "locomo" || *decisions || *limit != 0 || *count != 0 || *only != "" || *spend >= .1) {
 		return errors.New("use -challenge with -mode focused -kib 8 -read -openai -n 0 and budget below $0.10")
@@ -784,7 +794,9 @@ func run(ctx context.Context, r *router) error {
 		}
 	}
 	if *decisions {
-		if !*direct || *prepare || *read || *grade || *facts || *dataset != "locomo" || !slices.Contains([]int{0, 4, 8, 16}, *kib) || !slices.Contains([]string{"episodes", "sources", "turns"}, *mode) {
+		packing := (*mode == "focused" || *mode == "consensus" || *mode == "sentences") && *kib == 8 && *spend < 0.10
+		legacy := slices.Contains([]int{0, 4, 8, 16}, *kib) && slices.Contains([]string{"episodes", "sources", "turns"}, *mode)
+		if !*direct || *prepare || *read || *grade || *facts || *dataset != "locomo" || (!packing && !legacy) {
 			return errors.New("-decisions requires -openai and runs separately from QA")
 		}
 	} else if *mode == "sources" && !*prepare && !*read && !*grade {
@@ -821,7 +833,7 @@ func run(ctx context.Context, r *router) error {
 		return err
 	}
 	if *only != "" {
-		if !*prepare && !*read && !*grade && !*facts {
+		if !*prepare && !*read && !*grade && !*facts && !(*decisions && *mode == "sentences") {
 			return errors.New("-only requires a QA phase or -facts")
 		}
 		ids := strings.Split(*only, ",")
@@ -841,6 +853,14 @@ func run(ctx context.Context, r *router) error {
 	}
 	if *challenge != "" {
 		return r.runChallenge(ctx, samples, *challenge)
+	}
+	if *decisions && *mode == "sentences" {
+		for _, s := range samples {
+			if _, err := r.indexSentences(ctx, s, true); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if *decisions {
 		return routeQuestions(ctx, r, samples, *mode, *kib)
@@ -1126,6 +1146,9 @@ func main() {
 	}
 	if r.nanoCalls > 0 {
 		fmt.Printf("%s calls=%d cost=$%.6f\n", nano, r.nanoCalls, r.nanoCost)
+	}
+	if r.candidates > 0 {
+		fmt.Printf("Preservation calls=%d cost=$%.9f candidates=%d restored=%d refused=%d\n", r.preserveCalls, r.preserveCost, r.candidates, r.restored, r.refused)
 	}
 	fmt.Printf("Accounted $%.9f / $%.9f\n", float64(r.charged)/1e9, float64(r.limit)/1e9)
 	if err != nil {

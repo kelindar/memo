@@ -86,6 +86,32 @@ def decisions(scores, sizes):
         report(f"{method} {start or '8/16'} -> 36", results, costs, retries)
 
 
+def packing(mode="focused"):
+    routes = per_history(root, f"decisions-{mode}-8kib", "json")
+    scores = {}
+    for name in ("library", "caption", "window"):
+        trial = name if name == "library" else f"raw-next-{name}"
+        rows = per_history(qa, f"trial-{trial}-batch0", "scores")
+        if any((r["ID"], r["Index"]) != k for k, r in rows.items()):
+            raise ValueError(f"misaligned {trial} scores")
+        scores[name] = {k: r["Correct"][0] for k, r in rows.items()}
+    baseline = scores["library"]
+    selected = {k: scores[route][k] for k, route in routes.items()}
+    for name in scores:
+        chosen = [k for k in keys if routes[k] == name]
+        gains = sum(selected[k] and not baseline[k] for k in chosen)
+        losses = sum(baseline[k] and not selected[k] for k in chosen)
+        print(f"{name}: {len(chosen)} selected, {gains} gains, {losses} losses")
+    print(f"Decisions: {sum(selected.values())}/{len(keys)} ({sum(selected.values())/len(keys):.2%})")
+    if mode == "consensus":
+        answers = [per_history(qa, f"trial-{v}-batch0", "trace")
+                   for v in ("library", "raw-next-caption", "raw-next-window")]
+        votes = [k for k in keys if answers[0][k]["Answer"] != answers[1][k]["Answer"] == answers[2][k]["Answer"]]
+        gains = sum(scores["window"][k] and not baseline[k] for k in votes)
+        losses = sum(baseline[k] and not scores["window"][k] for k in votes)
+        print(f"Always switch on agreement: {len(votes)} switches, {gains} gains, {losses} losses")
+
+
 if __name__ == "__main__":
     matrix = grid()
     if (root / "decisions-conv-26.json").exists():

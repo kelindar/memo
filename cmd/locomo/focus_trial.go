@@ -24,17 +24,28 @@ For plural or broad questions, scan all dates and combine every distinct support
 Return JSON only {"notes":["..."],"answer":"concise but complete answer"}.
 `
 
+const synthesisRule = `For lists and questions requiring multiple clues, use the notes as a checklist. Scan across dates for complementary details, including replies confirming the subject's actions. Merge repeated events, retain distinct examples and check each part of the question against the notes before answering. Exclude unsupported items. Keep notes brief.
+Return JSON only {"notes":["..."],"answer":"concise but complete answer"}.
+`
+
 const calendarRule = "For each event note the speaker, mention date and event date separately. Resolve yesterday and last weekday from the immediately preceding header. Last Friday means the closest Friday strictly before that header. Check weekday arithmetic. Distinguish planned dates from actual events. If a date is approximate, give the supported period.\n"
 const joinRule = "For multi-part questions, collect all relevant episodes for the target person across dates. Link replies, pronouns and renamed items to the right subject using nearby context. Check each requested part against that evidence, remove duplicates, and return the complete set concisely. Do not transfer another speaker's experiences.\n"
 
+func trialBatches(variant string) int {
+	if variant == "raw-next-preserve" {
+		return 20
+	}
+	return 5
+}
+
 // Full evaluation keeps duplicate questions, each at its original index.
-func trialIndices(s sample, n, batch int) ([]int, string) {
+func trialIndices(s sample, n, batch, batches int) ([]int, string) {
 	if batch < 0 {
 		return selection(s, n), fmt.Sprint(n)
 	}
 	var indices []int
 	for i := range s.QA {
-		if batch == 0 || i%5 == batch-1 {
+		if batch == 0 || i%batches == batch-1 {
 			indices = append(indices, i)
 		}
 	}
@@ -59,10 +70,24 @@ func (r *router) focusTrial(ctx context.Context, s sample, rows *table.Table, em
 	}
 	prompt := strings.Replace(trialPrompt, "Return JSON only", extra+"Return JSON only", 1)
 	aggregate, _, _ := strings.Cut(trialPrompt, "Return JSON only")
+	if variant == "raw-next-reader" || variant == "raw-next-all" {
+		prompt = aggregate + structuredReader
+	}
+	if variant == "raw-next-synthesis" || variant == "raw-next-joint" {
+		prompt = aggregate + synthesisRule
+	}
 	var results []verdict
 
+	var index sentenceIndex
+	if strings.HasPrefix(variant, "raw-next-sentence-") {
+		var err error
+		index, err = r.indexSentences(ctx, s, variant == "raw-next-sentence-gate")
+		if err != nil {
+			return nil, fmt.Errorf("%s sentence embeddings: %w", s.ID, err)
+		}
+	}
 	var trace []trialTrace
-	indices, tag := trialIndices(s, n, batch)
+	indices, tag := trialIndices(s, n, batch, trialBatches(variant))
 	if batch < 0 && len(indices) != n {
 		return nil, errors.New("insufficient questions")
 	}
@@ -86,9 +111,17 @@ func (r *router) focusTrial(ctx context.Context, s sample, rows *table.Table, em
 				adjust = func(h []candidate) error { return r.searchAgain(ctx, rows, embed, q.Question, h) }
 			}
 		}
-		var evidence string
-		if variant == "fact-only" || strings.HasPrefix(variant, "raw-") {
-			evidence, err = messageEvidence(ctx, rows, v, variant, q.Question)
+		var evidence, preview, answer string
+		if index != nil {
+			var hits []candidate
+			hits, _, err = messageHits(ctx, rows, v, variant)
+			if err == nil {
+				evidence = index.evidence(hits, v, terms(q.Question), variant)
+			}
+		} else if strings.HasPrefix(variant, "raw-next-plan-") {
+			preview, evidence, answer, err = r.planRecall(ctx, rows, embed, v, variant, q.Question)
+		} else if variant == "fact-only" || strings.HasPrefix(variant, "raw-") {
+			evidence, err = r.messageEvidence(ctx, rows, v, variant, q.Question)
 		} else if variant == "episode-memory" {
 			evidence, err = episodeMemoryEvidence(ctx, rows, v)
 		} else if variant == "consolidated" {
@@ -99,27 +132,30 @@ func (r *router) focusTrial(ctx context.Context, s sample, rows *table.Table, em
 		if err != nil {
 			return nil, err
 		}
-		if len(evidence) > 8192 {
+		if len(preview)+len(evidence) > 8192 {
 			return nil, errors.New("evidence exceeds 8 KiB")
 		}
 		readerPrompt := prompt
 		if variant == "aggregate" && aggregateQuery(terms(q.Question)) {
 			readerPrompt = aggregate + aggregateRule
 		}
-		out, err := r.generate(ctx, readerPrompt+evidence+"\nQuestion: "+q.Question)
-		if err != nil {
-			return nil, fmt.Errorf("%s/%d: %w", s.ID, i, err)
+		if answer == "" {
+			out, err := r.generate(ctx, readerPrompt+evidence+"\nQuestion: "+q.Question)
+			if err != nil {
+				return nil, fmt.Errorf("%s/%d: %w", s.ID, i, err)
+			}
+			var result struct{ Answer string }
+			if json.Unmarshal([]byte(out), &result) != nil || strings.TrimSpace(result.Answer) == "" {
+				return nil, fmt.Errorf("invalid answer %s/%d", s.ID, i)
+			}
+			answer = result.Answer
 		}
-		var result struct{ Answer string }
-		if json.Unmarshal([]byte(out), &result) != nil || strings.TrimSpace(result.Answer) == "" {
-			return nil, fmt.Errorf("invalid answer %s/%d", s.ID, i)
-		}
-		correct, err := r.grade(ctx, q, []string{result.Answer})
+		correct, err := r.grade(ctx, q, []string{answer})
 		if err != nil {
 			return nil, err
 		}
 		results = append(results, verdict{s.ID, i, q.Category, correct})
-		trace = append(trace, trialTrace{i, evidence, result.Answer})
+		trace = append(trace, trialTrace{i, preview + evidence, answer})
 	}
 	if len(results) != len(indices) {
 		return nil, errors.New("insufficient questions")
@@ -283,6 +319,10 @@ type candidate struct {
 
 // Keep the strongest hits verbatim, then spend the remaining bytes on facts.
 func packMessages(hits []candidate, named bool, remaining int, lexical, weekdays bool) string {
+	return packSelected(hits, named, remaining, lexical, weekdays, nil)
+}
+
+func packSelected(hits []candidate, named bool, remaining int, lexical, weekdays bool, selected map[time.Time]bool) string {
 	layout := time.DateOnly
 	if weekdays {
 		layout = "Mon 2006-01-02"
@@ -308,6 +348,9 @@ func packMessages(hits []candidate, named bool, remaining int, lexical, weekdays
 			continue
 		}
 		remaining -= cost
+		if selected != nil {
+			selected[m.At] = true
+		}
 		days[day] = true
 		messages = append(messages, m)
 	}
@@ -378,7 +421,7 @@ func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store,
 	if n == 0 {
 		n = 20
 	}
-	indices, tag := trialIndices(s, n, batch)
+	indices, tag := trialIndices(s, n, batch, trialBatches("library"))
 	var results []verdict
 	var trace []trialTrace
 	for _, i := range indices {

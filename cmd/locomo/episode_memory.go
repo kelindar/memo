@@ -80,7 +80,7 @@ func rawMemories(ctx context.Context, s sample, store *table.Store, name string,
 	var messages []memo.Message
 	known := map[string]string{}
 	for i := 1; s.Conversation[fmt.Sprintf("session_%d", i)] != nil; i++ {
-		page, err := s.messages(i)
+		page, err := s.transcript(i, variant == "raw-next-caption" || variant == "raw-next-joint")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -97,7 +97,7 @@ func rawMemories(ctx context.Context, s sample, store *table.Store, name string,
 	if variant == "raw-chunks" || variant == "raw-fused" {
 		return chunkMemories(ctx, store, name, embed, messages)
 	}
-	if variant == "raw-context" || variant == "raw-combined" || strings.HasPrefix(variant, "raw-pack-") {
+	if variant == "raw-context" || variant == "raw-combined" || strings.HasPrefix(variant, "raw-pack-") || (nextTrial(variant) && !pooled(variant)) {
 		base := embed
 		embed = func(ctx context.Context, texts []string) ([][]float32, error) {
 			return base(ctx, contextInputs(messages, texts))
@@ -197,39 +197,59 @@ func episodeMemoryEvidence(ctx context.Context, rows *table.Table, v []float32) 
 	return b.String(), ctx.Err()
 }
 
-// Keep the baseline date packing, but every rank uses the stored text verbatim.
-func messageEvidence(ctx context.Context, rows *table.Table, v []float32, variant, question string) (string, error) {
+func messageHits(ctx context.Context, rows *table.Table, v []float32, variant string) ([]candidate, [][]float32, error) {
 	var hits []candidate
 	var vectors [][]float32
 	for hit, err := range rows.Find(ctx, "embedding", v) {
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		at, _ := hit.Row.Get[time.Time]("started_at")
 		line, _ := hit.Row.Get[string]("narrative")
 		speaker, text, ok := strings.Cut(line, ": ")
 		if !ok || at.IsZero() || text == "" {
-			return "", fmt.Errorf("invalid stored message")
+			return nil, nil, fmt.Errorf("invalid stored message")
 		}
-		if variant == "raw-fused" && len(hits) < 200 {
+		if pooled(variant) || (variant == "raw-fused" && len(hits) < 200) {
 			vector, ok := hit.Row.Get[[]float32]("embedding")
 			if !ok {
-				return "", fmt.Errorf("missing chunk vector")
+				return nil, nil, fmt.Errorf("missing chunk vector")
 			}
 			vectors = append(vectors, vector)
 		}
 		hits = append(hits, candidate{message: memo.Message{At: at, Speaker: speaker, Text: text}, score: 1 / float64(61+len(hits))})
 	}
+	return hits, vectors, ctx.Err()
+}
+
+func (r *router) messageEvidence(ctx context.Context, rows *table.Table, v []float32, variant, question string) (string, error) {
+	hits, vectors, err := messageHits(ctx, rows, v, variant)
+	if err != nil {
+		return "", err
+	}
 	if variant == "raw-fused" {
 		fuseChunks(hits, vectors)
 	}
-	packing := strings.HasPrefix(variant, "raw-pack-")
+	if pooled(variant) {
+		poolRanks(hits, vectors, v)
+	}
+	packing := strings.HasPrefix(variant, "raw-pack-") || nextTrial(variant)
 	combined := variant == "raw-combined" || packing
 	enhanced := variant == "raw-speaker" || variant == "raw-context" || variant == "raw-extract" || variant == "raw-route" || combined
 	words := terms(question)
+	var semantic map[time.Time]float64
+	if variant == "raw-next-adaptive" || variant == "raw-next-all" {
+		semantic = make(map[time.Time]float64, len(hits))
+		for _, h := range hits {
+			semantic[h.message.At] = h.score
+		}
+	}
 	if variant == "raw-lexical" || variant == "raw-both" || enhanced {
 		addKeywords(hits, words)
 		slices.SortStableFunc(hits, func(a, b candidate) int { return cmp.Compare(b.score, a.score) })
+	}
+	if variant == "raw-next-expand" || variant == "raw-next-all" {
+		expandKeywords(hits, words)
 	}
 	if variant == "raw-speaker" || combined {
 		rankDialogue(hits, words)
@@ -237,6 +257,17 @@ func messageEvidence(ctx context.Context, rows *table.Table, v []float32, varian
 	if packing {
 		if variant != "raw-pack-simple" && variant != "raw-pack-duo" && variant != "raw-pack-all" {
 			routeDialogue(hits, words)
+		}
+		if semantic != nil {
+			return adaptiveEvidence(hits, semantic, words), ctx.Err()
+		}
+		if variant == "raw-next-preserve" {
+			originals := slices.Clone(hits[:min(40, len(hits))])
+			packed := compressDialogue(hits, words, variant)
+			if err := r.preserve(ctx, question, originals, packed); err != nil {
+				return "", err
+			}
+			return packMessages(packed, false, 8192, false, false), ctx.Err()
 		}
 		return packDialogue(hits, words, variant), ctx.Err()
 	}

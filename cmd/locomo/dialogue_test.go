@@ -103,3 +103,10 @@ func TestDialoguePacking(t *testing.T) {
 		assert.Empty(t, packDialogue(hits, nil, "raw-pack-all"))
 	})
 }
+
+func TestSentenceWindow(t *testing.T) {
+	text := "First trip. Found support. Good times. Last day."
+	assert.Equal(t, "First trip. Found support.", sentenceWindow(text, terms("trip")))
+	assert.Equal(t, "Found support. Good times.", sentenceWindow(text, terms("times")))
+	assert.Equal(t, "Good times. Last day.", sentenceWindow(text, terms("day")))
+}

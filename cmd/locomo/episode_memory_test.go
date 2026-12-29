@@ -66,7 +66,7 @@ func TestEpisodeMemory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 4, total)
 	assert.Equal(t, 1, kept)
-	got, err := messageEvidence(ctx, facts, a, "fact-only", "")
+	got, err := new(router).messageEvidence(ctx, facts, a, "fact-only", "")
 	require.NoError(t, err)
 	assert.Equal(t, "[1970-01-01]\nJo: read Dune\n", got)
 	s := sample{Conversation: map[string]json.RawMessage{
@@ -82,7 +82,7 @@ func TestEpisodeMemory(t *testing.T) {
 	}, "raw-only")
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
-	got, err = messageEvidence(ctx, raw, b, "raw-only", "")
+	got, err = new(router).messageEvidence(ctx, raw, b, "raw-only", "")
 	require.NoError(t, err)
 	assert.Equal(t, "[1970-01-01]\nJo: original: Dune\nBo: Thanks!\n", got)
 	full := strings.Repeat("x", 8192-14)

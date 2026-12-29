@@ -1,5 +1,135 @@
 # Memory benchmark results
 
+## Sentence vectors and selective indexing at 8 KiB
+
+Each trial answered all 1,986 LoCoMo questions with the library's speaker-selective packing, reader and grader. The original 5,882 contextual message vectors remain in Table. The benchmark adds a temporary in-memory sentence index per history. It uses the first 512 dimensions of speaker-prefixed Qwen3 Embedding 8B sentence vectors, quantized to signed bytes in two blocks of 256 values, with one float32 scale per block. Cosine similarity uses the first 512 dimensions of the existing question vector. No additional query embedding is required.
+
+| Trial | Correct | Accuracy | Gains / losses vs library | Multi-hop / 282 | Temporal / 321 | Open / 96 | Single-hop / 841 | Adversarial / 446 | QA USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Library | 1,593 | 80.21% | — | 155 | 257 | 50 | 722 | 409 | cached |
+| Sentence ranking | 1,603 | 80.72% | 76 / 66 | 160 | 260 | 50 | 725 | 408 | 0.323263899 |
+| Semantic excerpts | 1,590 | 80.06% | 78 / 81 | 148 | 263 | 48 | 729 | 402 | 0.330144799 |
+| Both | 1,619 | 81.52% | 103 / 77 | 166 | 261 | 53 | 730 | 409 | 0.330308049 |
+| Both with Decisions | 1,623 | 81.72% | 99 / 69 | 176 | 259 | 49 | 729 | 410 | 0.324811196 |
+
+Ranking averages the reciprocal ranks of the contextual message and its best matching sentence before the existing BM25 fusion and speaker routing. Excerpt selection replaces only text that would have been compressed. The combined trial uses both changes. These three trials use no generative model at ingestion.
+
+The fourth trial uses direct OpenAI GPT-6 Luna Decisions before sentence embedding. It submits up to 64 sentences per request with one predicate per sentence, using only transcript text and speaker names. It keeps probabilities of at least 0.5 and retains refused items (none observed). Messages without a selected sentence keep their original vector score and lexical excerpt. This trial requires an ingestion model call. The ranking among sentence matches uses only messages with retained sentences.
+
+| Index | Sentence vectors | Total vectors | Estimated vector payload |
+|---|---:|---:|---:|
+| Library | 0 | 5,882 | 22.98 MiB |
+| All sentences | 17,111 | 22,993 | 31.46 MiB |
+| Decisions | 3,904 | 9,786 | 24.91 MiB |
+
+Payload estimates count 4,096 bytes per message and 520 bytes per sentence. They exclude text, Table overhead and Go allocations. Filtering removed 77.2% of the sentence vectors and 57.4% of total vectors. Against the unfiltered combination, it gained 68 answers and lost 64. A paired bootstrap across ten histories gives a 95% interval of −0.48 to +0.94 percentage points for the difference (10,000 draws, Python Random seed 42, weighted by question count). The storage savings are clear. The additional accuracy gain is uncertain.
+
+Direct OpenAI Luna Flex handled answers and grading. OpenRouter supplied only Qwen3 embeddings. Preparing the filtered index cost $0.290541410 across five batches, including $0.289722 for Decisions and about $0.000819 for embeddings. The unfiltered embeddings were already cached, so these are incremental costs. Total accounted spend across the five preparation and twenty QA batches was $1.599069353. The largest batch cost $0.068343010 against a $0.095 cap. Peak reader evidence was 8,192 bytes. Offline replays reproduced every context, answer and grade. Ranking-only and combined contexts also matched the earlier 512-dimensional evidence probe exactly.
+
+Replay from cache with the following commands. For uncached preparation use the same pairs with `-budget 0.095`. For uncached QA use separate batches 1 through 5 with the same cap.
+
+```powershell
+foreach ($ids in 'conv-26,conv-30','conv-41,conv-42','conv-43,conv-44','conv-47,conv-48','conv-49,conv-50') {
+    go run ./cmd/locomo -decisions -mode sentences -kib 8 -openai -n 0 -only $ids -budget 0
+}
+foreach ($v in 'rank','excerpt','both','gate') {
+    go run ./cmd/locomo -focus-trial "raw-next-sentence-$v" -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+## Query planning and iterative recall at 8 KiB
+
+This pilot uses the same 18 questions from each of ten histories, including 140 standard and 40 adversarial questions. The library replay matched its full run on those indices. The 85% threshold here is 153/180. These results describe this development sample only.
+
+| Variant | Correct / 180 | Accuracy | Gains / losses vs library | Multi-hop correct | Incremental USD |
+|---|---:|---:|---:|---:|---:|
+| Library | 144 | 80.00% | — | 14 | cached |
+| Semantic expansion | 143 | 79.44% | 5 / 6 | 14 | 0.037385262 |
+| Query decomposition | 141 | 78.33% | 2 / 5 | 12 | 0.022502494 |
+| Date diversity | 139 | 77.22% | 3 / 8 | 13 | 0.030003206 |
+| Iterative recall | 139 | 77.22% | 6 / 11 | 11 | 0.023432836 |
+| Combined | 135 | 75.00% | 4 / 13 | 10 | 0.024595245 |
+
+Expansion asks Luna for related vocabulary. Decomposition asks for independent searches by person, event or facet. Each generates up to three phrases. Qwen3 embeds these in a batch. Each message gets its original reciprocal rank plus the mean reciprocal rank across the additional searches. Only source messages enter the reader evidence. Date diversity keeps the leading eight hits and adds eight rank positions per earlier hit on the same day to the remaining ranks.
+
+Iterative recall reads at most 3 KiB and either answers immediately or requests targeted searches. The second read excludes previously shown turns and shares 5 KiB between prior evidence notes and new turns. The combined variant also asks for decomposition and expansion on follow-up and applies date diversity to the second ranking. Both keep the cumulative limit of 8,192 bytes, excluding instructions, question and model output except for notes fed back into the reader.
+
+Iterative recall stopped early 161 times, scoring 126 versus 130 for the library on those questions. On the other 19 it scored 13 versus 14. Combined stopped early 155 times. None of the five variants fixed the five sampled multi-hop misses where a reference word occurred in a labeled message but was absent from the library context. This word check is a diagnostic and does not establish why the answer failed.
+
+All runs reused the single raw message table architecture, with no generation at ingestion. Direct OpenAI GPT-6 Luna Flex handled planning, reading and grading. OpenRouter supplied only Qwen3 Embedding 8B. The five pilots accounted for $0.137919043 total with a $0.095 limit each. Replaying without spending reproduced all 100 trace and score files byte for byte.
+
+```powershell
+foreach ($v in 'library','raw-next-plan-expand','raw-next-plan-split','raw-next-plan-dates','raw-next-plan-recall','raw-next-plan-all') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial $v -limit 18 -budget 0
+}
+```
+
+## Decisions before compression at 8 KiB
+
+The `raw-next-preserve` trial keeps library ranking, ingestion, reader and grading unchanged. Direct OpenAI GPT-6 Luna Decisions sees the question and the top 40 dated messages with the proposed excerpts marked. For each shortened message it scores whether omitted text adds necessary information. A probability of at least 0.5 restores the full message before byte packing. A refusal keeps the baseline excerpt. The reader still receives at most 8,192 bytes, with the separate Decisions input charged additionally.
+
+| Variant | Correct / 1,986 | Accuracy | Standard / 1,540 | Adversarial / 446 | Gains / losses |
+|---|---:|---:|---:|---:|---:|
+| Speaker-selective library | 1,593 | 80.21% | 1,184 | 409 | — |
+| Decisions preservation | 1,594 | 80.26% | 1,190 | 404 | 38 / 37 |
+
+Of 40,741 candidate excerpts, 2,885 were restored and 38 predicates were refused. Reader evidence changed on 900 questions. The trial fixed 13 of 264 persistent misses, including 7 of 41 manually classified as likely compression failures. One extra correct answer overall does not justify adding this pass to the library.
+
+The 20 batches accounted for $1.132672598 including retained reservations. Successful Decisions calls recorded $0.9732186. Direct OpenAI Luna Flex handled reading and grading. OpenRouter Qwen3 Embedding 8B vectors came from cache. The first attempt stopped on a refused predicate. Its $0.010065050 reservation-inclusive spend plus the resumed run under a reduced $0.084 cap came to $0.066933105, the largest batch total. Other batches had $0.095 caps. The full offline replay matched every batch context, answer and verdict.
+
+```powershell
+go run ./cmd/locomo -focus-trial raw-next-preserve -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+For uncached runs, use batches 1 through 20 separately with `-budget 0.095`.
+
+## Luna Decisions on speaker-selective memory at 8 KiB
+
+Two [Decisions](https://developers.openai.com/api/docs/guides/decisions) policies used direct OpenAI GPT-6 Luna and replayed saved answers and grades for 1,986 questions. Neither policy saw grades, categories or references. Costs below cover only new Decisions requests.
+
+| Policy | Correct | Accuracy | Gains / losses | Calls | USD |
+|---|---:|---:|---:|---:|---:|
+| Library | 1,593 | 80.21% | — | 0 | 0 |
+| Question-only routing | 1,592 | 80.16% | 0 / 1 | 1,975 | 0.041672 |
+| Always accept agreeing alternatives | 1,591 | 80.11% | 5 / 7 | 0 | 0 |
+| Verify agreeing alternatives | 1,594 | 80.26% | 3 / 2 | 143 | 0.031773 |
+
+Question-only routing chose the library 1,981 times, captions five times and sentence windows zero times. The verifier ran only when the caption and window answers matched each other exactly and differed from the library answer. It compared both answers against the original library evidence and switched 36 times. Each reader had its own 8 KiB limit. Live verification would require producing all three answers first. A one-answer gain does not justify that cost.
+
+After replaying the library, caption and window trials with batch 0, replay the policies from cache with the commands below. The original paid runs used budgets of $0.095 and $0.053 respectively.
+
+```powershell
+go run ./cmd/locomo -decisions -mode focused -kib 8 -openai -n 0 -budget 0
+go run ./cmd/locomo -decisions -mode consensus -kib 8 -openai -n 0 -budget 0
+python -B -c "import sys; sys.path.insert(0,'cmd/locomo'); import grid; grid.packing(); grid.packing('consensus')"
+```
+
+## Sentence windows, supplied captions and answer synthesis at 8 KiB
+
+All four trials kept the speaker-selective baseline, one embedding per message, LLM-free ingestion and the same grader. Each covered the same 1,986 LoCoMo questions. Gains and losses are paired against the library. The persistent subset contains 264 questions missed by the library and all five previous retrieval and reader variants.
+
+| Trial | Correct | Accuracy | Gains / losses | Persistent fixes | Standard / 1,540 | Adversarial / 446 | USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Library | 1,593 | 80.21% | — | 0 | 1,184 | 409 | cached |
+| Sentence window | 1,591 | 80.11% | 70 / 72 | 16 | 1,183 | 408 | 0.322670 |
+| Captions | 1,577 | 79.41% | 70 / 86 | 25 | 1,172 | 405 | 0.330952 |
+| Synthesis | 1,573 | 79.20% | 35 / 55 | 4 | 1,167 | 406 | 0.327763 |
+| Combined | 1,593 | 80.21% | 85 / 85 | 34 | 1,190 | 403 | 0.326636 |
+
+For compressed turns the window keeps the highest-scoring sentence and its predecessor, or the following sentence if the first wins. Captions append the supplied `blip_caption` before contextual embedding and count toward the byte limit. This gives the caption and combined trials additional information. Synthesis adds a checklist for combining evidence across dates to the existing single reader call. Its input evidence matched the library byte for byte.
+
+Captions alone recovered 14 of 28 suspected caption cases. Windows recovered 10 of 41 suspected compression cases. Across all four trials, 51 distinct persistent misses were answered correctly at least once. The combined trial gained six standard answers and lost six adversarial answers on net. Keep the existing library default.
+
+The 20 batches used direct OpenAI GPT-6 Luna Flex for reading and grading and OpenRouter only for Qwen3 Embedding 8B. Accounted spend was $1.308021744 including $0.00480685 for embeddings. The largest batch cost $0.070371668. Zero-budget replays matched every evidence string, answer and verdict. Each trial peaked at 8,192 evidence bytes.
+
+```powershell
+foreach ($v in 'window','caption','synthesis','joint') {
+    go run ./cmd/locomo -focus-trial "raw-next-$v" -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
+
+For uncached runs use batches 1 through 5 separately with `-budget 0.095`.
+
 ## Raw message library
 
 The public Record and Answer replay matched the speaker-selective compression trial on every evidence string, answer and grade across all 1,986 text-only LoCoMo questions. It scored **1,593/1,986 (80.21%)** overall, 1,184/1,540 on standard questions and 409/446 on adversarial questions. Peak evidence was 8,192 bytes. One stream and one Record call per session preserved dialogue boundaries. The replay used cached Qwen3 vectors and Luna responses and incurred zero additional API cost. Each of 5,882 messages has one embedding. The runner rejects generation during library ingestion.
@@ -9,6 +139,35 @@ go run ./cmd/locomo -focus-trial library -trial-batch 0 -mode focused -kib 8 -re
 ```
 
 The sections below describe experiments at the time they ran. The runner retains the previous episode implementation for historical comparisons.
+
+### Pooling, packing, reading and expansion at 8 KiB
+
+All five runner-only trials use the speaker-selective library baseline (1,593/1,986). They store one VECTOR8 per message, use no generation on writes, and use a single query embedding and reader call per uncached question. Each trial keeps the same Luna grading rubric. The evidence cap counts date headers and speaker labels.
+
+- `raw-next-pool` embeds each turn independently. For each candidate, it computes cosine similarity to the weighted sum of the previous, current and following vectors with weights 1, 2 and 1 within a session. It averages the independent and pooled reciprocal ranks before lexical fusion. The second vector is temporary.
+- `raw-next-adaptive` replaces the fixed verbatim windows. Strong semantic and keyword matches retain the full message. Other strong semantic matches get up to two sentences. Weaker matches or replies near strong hits get one sentence. Other turns and duplicate excerpts from the same speaker and day are skipped.
+- `raw-next-reader` leaves retrieval unchanged. Luna returns compact evidence entries with speaker, date, fact and whether it was stated or inferred, then the answer, in one response.
+- `raw-next-expand` chooses up to six uncommon terms from the six highest fused hits. Terms must occur outside the seed hits and be absent from the question. A second local BM25 pass contributes half the normal lexical weight before dialogue ranking.
+- `raw-next-all` combines all four. The adaptive thresholds use the average of the two vector ranks in reciprocal form. The expansion terms come from the initial fused ranking.
+
+| Variant | Correct / 1,986 | Accuracy | Gains / losses | Multi-hop | Temporal | Open | Single-hop | Adversarial | USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Library | 1,593 | 80.21% | — | 155 | 257 | 50 | 722 | 409 | cached |
+| Pooled vectors | 1,573 | 79.20% | 68 / 88 | 154 | 255 | 48 | 713 | 403 | 0.327501261 |
+| Adaptive packing | 1,541 | 77.59% | 57 / 109 | 129 | 252 | 50 | 700 | 410 | 0.328380695 |
+| Structured reader | 1,562 | 78.65% | 37 / 68 | 150 | 248 | 42 | 719 | 403 | 0.371587639 |
+| Lexical expansion | 1,575 | 79.31% | 44 / 62 | 148 | 256 | 50 | 715 | 406 | 0.322750045 |
+| All four | 1,526 | 76.84% | 70 / 137 | 126 | 248 | 47 | 695 | 410 | 0.374055938 |
+
+The structured reader received identical evidence to the library on every question. Across the 393 baseline errors, 264 remained wrong in all five trials and only three were corrected in all five. The 85% target requires 1,689 correct answers. Keep the existing library default.
+
+Each trial covered every question index once over five batches. The 25 batches had individual caps of $0.095. The largest cost $0.075747108 and the total was $1.724275578 for 13,923 direct OpenAI Luna Flex calls including grading. OpenRouter Qwen3 embeddings came from cache. Zero-budget replays reproduced every evidence string, answer and grade. Peak evidence was 8,192 bytes for each variant. These are development results on the same ten histories used for earlier experiments.
+
+```powershell
+foreach ($v in 'pool','adaptive','reader','expand','all') {
+    go run ./cmd/locomo -focus-trial "raw-next-$v" -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
+```
 
 ## Tool calls from past interactions
 
@@ -514,22 +673,22 @@ Each trial starts from `raw-both` and retains 5,882 raw rows and one VECTOR8 emb
 - `raw-route` uses the question wording to favor time expressions, alternate speakers or spread hits across sessions. Other questions expand four hits instead of eight.
 - `raw-combined` embeds with context, fuses vector and BM25 ranks, applies speaker and neighbor weighting, routes the results and finally extracts sentences.
 
-| Variant | Correct / graded | Accuracy | Focused on same IDs | Raw on same IDs | Accounted USD |
+| Variant | Correct / 1,986 | Accuracy | Gains / losses vs raw | Gains / losses vs focused | Accounted USD |
 |---|---:|---:|---:|---:|---:|
-| Speaker and neighbor weighting | 1,290/1,660 | 77.71% | 1,317 | 1,278 | 0.470016427 |
-| Previous-turn embeddings | 1,390/1,778 | 78.18% | 1,429 | 1,390 | 0.351523062 |
-| Sentence extraction | 481/721 | 66.71% | 508 | 487 | 0.469373479 |
-| Question routing | 477/695 | 68.63% | 499 | 484 | 0.469293417 |
-| All four | 1,577/1,986 | 79.41% | 1,607 | 1,568 | 0.328462712 |
+| Speaker and neighbor weighting | 1,583 | 79.71% | 84 / 69 | 85 / 109 | 0.519357083 |
+| Previous-turn embeddings | 1,566 | 78.85% | 95 / 97 | 82 / 123 | 0.383501118 |
+| Sentence extraction | 1,571 | 79.10% | 95 / 92 | 92 / 128 | 0.671111813 |
+| Question routing | 1,550 | 78.05% | 55 / 73 | 75 / 132 | 0.671912165 |
+| All four | 1,577 | 79.41% | 110 / 101 | 83 / 113 | 0.328462712 |
 
-Only the combined trial finished all questions. Sixteen of 25 batches stopped at their spending guards. The four individual rows include every graded question recoverable from the prompt cache at the time of the audit. Missing grades are excluded. The subsets are uneven and depend on cache availability and processing order. On the 553 questions graded by all five variants, focused got 382 correct, raw 368, speaker 378, context 370, extraction 362, routing 360 and combined 371.
+Speaker and neighbor weighting gained 15 answers over raw retrieval (1,568 correct) and trailed focused retrieval (1,607 correct) by 24. The later speaker-selective library scored 1,593. All variants peaked at 8,192 bytes of reader evidence.
 
-Combined gained 110 answers and lost 101 against raw. Against focused it gained 83 and lost 113. The net difference was −20 multi-hop, −20 single-hop and +10 adversarial, with temporal and open-domain totals unchanged. A zero-budget replay matched all 1,986 evidence strings, answers and grades. Maximum evidence was 8,192 bytes.
-
-Each batch had a $0.095 cap. Across 25 attempts the runner accounted for $2.088669097, including retained reservations for uncertain failures. Successful calls totaled approximately $1.146, excluding earlier cache creation. The runner now releases reservations for explicit OpenAI Flex capacity rejections (`flex_unavailable`). Earlier reservations remain included.
+Sixteen of the original 25 batches stopped at their spending guards. The original attempts accounted for $2.088669097 including retained reservations. Resuming those 16 batches from cache filled 3,090 missing grades for $0.485675794, bringing the total to $2.574344891 under the $2.75 limit. Each invocation had a $0.095 cap. The largest retry accounted for $0.055700956. OpenRouter Qwen3 embeddings were cached on every retry. All previously graded answers kept their verdicts. Zero-budget replays reproduced every context, answer and grade across 9,930 question-variant pairs.
 
 ```powershell
-go run ./cmd/locomo -focus-trial raw-combined -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+foreach ($v in 'speaker','context','extract','route','combined') {
+    go run ./cmd/locomo -focus-trial "raw-$v" -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+}
 ```
 
 ### Speaker-aware ranking on focused retrieval at 8 KiB
@@ -545,7 +704,7 @@ The `speaker` trial applies the same ranking as `raw-speaker` after focused mess
 | Single-hop | 733/841 | 725/841 | 21 / 29 |
 | Adversarial | 403/446 | 393/446 | 9 / 19 |
 
-The difference was −0.91 percentage points. Resampling ten paired histories with replacement (10,000 draws, Python Random seed 42, weighted by question count) gave a 95% interval of −2.18 to +0.28 points. The best fully evaluated raw variant above scored 1,577/1,986 without generation at ingestion.
+The difference was −0.91 percentage points. Resampling ten paired histories with replacement (10,000 draws, Python Random seed 42, weighted by question count) gave a 95% interval of −2.18 to +0.28 points. The best raw variant in the preceding comparison scored 1,583/1,986 without generation at ingestion.
 
 The first four batches used standard-tier GPT-6 Luna through OpenAI and stopped at the spending guard. A cache audit recovered 812 graded questions. After enabling Flex for this trial, batch five covered 393 questions and two disjoint batches covered the remaining 391 and 390. All seven batches had $0.095 caps. Accounted costs were $0.092031411, $0.093442604, $0.092883308, $0.091922414, $0.064675663, $0.061093667 and $0.059821315. Total accounted cost was $0.555870382 including retained reservations, with approximately $0.46014 in successful calls. All Qwen3 embeddings were cached.
 

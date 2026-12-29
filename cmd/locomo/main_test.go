@@ -62,3 +62,23 @@ func TestSession(t *testing.T) {
 	require.Len(t, vectors, 2)
 	assert.Equal(t, vectors[0], vectors[1])
 }
+
+func TestTranscriptCaptions(t *testing.T) {
+	s := sample{Conversation: map[string]json.RawMessage{
+		"session_1":           json.RawMessage(`[{"text":"Look.","blip_caption":" a tree "},{"text":"Nice."}]`),
+		"session_1_date_time": json.RawMessage(`"3:04 pm on 2 January, 2023"`),
+	}}
+	t.Run("supplied captions", func(t *testing.T) {
+		m, err := s.transcript(1, true)
+		require.NoError(t, err)
+		require.Len(t, m, 2)
+		assert.Equal(t, "Look. [Image caption: a tree]", m[0].Text)
+		assert.Equal(t, "Nice.", m[1].Text)
+	})
+	t.Run("default text only", func(t *testing.T) {
+		plain, err := s.messages(1)
+		require.NoError(t, err)
+		require.Len(t, plain, 2)
+		assert.Equal(t, "Look.", plain[0].Text)
+	})
+}
