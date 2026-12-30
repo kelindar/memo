@@ -130,7 +130,11 @@ func storeMemories(ctx context.Context, store *table.Store, name string, embed e
 }
 
 func writeMemories(ctx context.Context, store *table.Store, name string, episodes []memoryEpisode, texts []string, vectors [][]float32) (*table.Table, error) {
-	rows, err := store.Open(ctx, name, table.Schema{"started_at": "DATETIME", "narrative": "TEXT", "embedding": fmt.Sprintf("VECTOR8(%d)", dims)})
+	return writeSized(ctx, store, name, episodes, texts, vectors, dims)
+}
+
+func writeSized(ctx context.Context, store *table.Store, name string, episodes []memoryEpisode, texts []string, vectors [][]float32, width int) (*table.Table, error) {
+	rows, err := store.Open(ctx, name, table.Schema{"started_at": "DATETIME", "narrative": "TEXT", "embedding": fmt.Sprintf("VECTOR8(%d)", width)})
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +145,9 @@ func writeMemories(ctx context.Context, store *table.Store, name string, episode
 			}
 			if err := row.Set("narrative", texts[i]); err != nil {
 				return err
+			}
+			if vectors[i] == nil {
+				return nil
 			}
 			return row.Set("embedding", vectors[i])
 		})

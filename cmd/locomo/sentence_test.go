@@ -67,8 +67,7 @@ func TestSentencePacking(t *testing.T) {
 }
 
 func TestSentenceVector(t *testing.T) {
-	var v sentenceVector
-	v.peaks = [2]float32{1, 0.25}
+	v := sentenceVector{peaks: []float32{1, 0.25}, values: make([]int8, 512)}
 	v.values[0] = 127
 	v.values[256] = -127
 	query := make([]float32, 4096)

@@ -8,7 +8,9 @@ import (
 )
 
 func nextTrial(variant string) bool { return strings.HasPrefix(variant, "raw-next-") }
-func pooled(variant string) bool    { return variant == "raw-next-pool" || variant == "raw-next-all" }
+func pooled(variant string) bool {
+	return variant == "raw-next-pool" || variant == "raw-next-all" || variant == "raw-next-unit-late"
+}
 
 const structuredReader = `Write compact evidence entries before answering. Attribute facts to the person they describe, using the speaker and the date header as provenance. For relative dates record the resolved event date in the fact. Distinguish plans from completed events and prefer explicit corrections. Separate direct statements from plausible inferences. Check every requested item and deduplicate repeated reports. Never treat a question alone as proof. Use an empty evidence list if nothing supports the answer.
 Return JSON only {"evidence":[{"speaker":"name","date":"YYYY-MM-DD","fact":"brief detail","kind":"stated or inferred"}],"answer":"concise but complete answer"}.

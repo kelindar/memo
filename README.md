@@ -1,6 +1,6 @@
 # memo
 
-Memo stores raw conversation messages in a single [kelindar/table](https://github.com/kelindar/table) table. Each new message gets one VECTOR8 embedding. Recording never calls a text generator. You can retrieve evidence locally after embedding the query, or give Memo a generator to answer questions.
+Memo stores original messages in a single [kelindar/table](https://github.com/kelindar/table) table. It embeds sentences, groups related sentences within each message and derives a searchable message vector from those chunks. Recording needs only an embedder. You can retrieve evidence locally after embedding the query, or give Memo a generator to answer questions.
 
 **Status** · Go 1.27 prototype. Use one writer per bank. The host owns the store, provider credentials and access control.
 
@@ -30,13 +30,15 @@ fmt.Println(evidence)
 
 To ask Memo to answer, supply a generator and call `bank.Answer(ctx, question, 8<<10)`. Zero defaults to 8 KiB of UTF-8 evidence, including dates and speaker names. The question, reader instructions and output are outside this limit. Each query embeds once with a Qwen-style retrieval instruction. Supply an embedder that accepts that text directly. The host supplies credentials and enforces spending limits. Use one embedding model per bank. Table validates dimensions. Switching to a different model of the same size requires a new bank too.
 
-Send each page in dialogue order. The previous turn in that page supplies context for the next embedding. Use one stream per conversation session. Retrieval combines vector and keyword ranks, favors named speakers and related turns, and selects original sentences to fit the remaining space. See [storage and recovery](SPEC.md#storage-and-recovery) for retries and page boundaries.
+Set `Dims` to the provider's output width. Use a model whose leading dimensions work for retrieval. Memo uses up to 512 dimensions for both the VECTOR8 message vector and the Q4 chunk vectors. Each row holds the original text, one VECTOR8 search vector and one BLOB of compact chunk vectors. Use a fresh table for this schema. Earlier banks need to be reindexed from their original messages.
+
+Use one stream per conversation session. Page boundaries do not affect embeddings. Retrieval combines message, chunk and keyword rankings, favors named speakers and related turns, and uses the best matching chunk for lower-ranked results. See [storage and recovery](SPEC.md#storage-and-recovery) for retries and the row format.
 
 `Recall` returns one original message per result.
 
 ## Answer accuracy
 
-The [public library replay](BENCHMARKS.md#raw-message-library) scored **1,593/1,986 (80.21%)** on text-only LoCoMo at 8 KiB, including adversarial questions. Speaker-selective compression gained 16 correct answers over the previous raw baseline (79.41%). The former focused approach scored 80.92% with generated facts and episodes. The raw approach uses 5,882 embeddings instead of 6,803.
+The [public library replay](BENCHMARKS.md#public-library-replay) scored **1,607/1,986 (80.92%)** on text-only LoCoMo at 8 KiB, including adversarial questions. The 5,882 original messages produced 17,111 sentence embedding inputs and 11,012 stored chunks. No generator or Decisions calls were needed during ingestion.
 
 ```sh
 go run ./cmd/locomo -focus-trial library -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0

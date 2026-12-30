@@ -18,6 +18,7 @@ func TestSpeakerCompression(t *testing.T) {
 		if i < 9 {
 			speaker = "Bo"
 		}
+		hits[i].lo, hits[i].hi = 1, 2
 		hits[i].message = Message{At: time.Unix(int64(i), 0), Speaker: speaker, Text: fmt.Sprintf("Detail%d. I like pasta.", i+1)}
 	}
 	for _, tc := range []struct {
@@ -87,5 +88,4 @@ func TestStreamNeighbors(t *testing.T) {
 	assert.Equal(t, "Jo", hits[0].message.Speaker)
 	assert.Equal(t, "Bo", hits[1].message.Speaker)
 	assert.Equal(t, "Li", hits[2].message.Speaker)
-	assert.Equal(t, "I moved to Rome.", extractSentence("Wonderful. I moved to Rome.", terms("Rome")))
 }

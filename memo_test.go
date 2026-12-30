@@ -96,7 +96,8 @@ func TestBankSchema(t *testing.T) {
 	cfg := recordConfig()
 	b := testBank(t, cfg)
 	schema := b.rows.Schema()
-	require.Len(t, schema, 5)
+	require.Len(t, schema, 6)
+	assert.Equal(t, "BLOB", schema["chunks"])
 	schema["fragments"] = "JSON"
 	schema["model_id"] = "TEXT"
 	_, err := b.store.Open(ctx, "legacy", schema)

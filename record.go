@@ -26,8 +26,7 @@ func readMessage(row table.Row) (Message, string, error) {
 	return Message{ID: id, At: at.UTC(), Speaker: speaker, Text: text}, stream, nil
 }
 
-// Record indexes an ordered page. Each embedding includes the preceding
-// distinct turn in the page. Retry the same page after a partial write.
+// Record embeds sentences in each new message. Retry the page after a partial write.
 func (b *Bank) Record(ctx context.Context, stream string, messages []Message) error {
 	if len(messages) == 0 {
 		return nil
@@ -43,7 +42,7 @@ func (b *Bank) Record(ctx context.Context, stream string, messages []Message) er
 	seen := make(map[string]Message, len(messages))
 	var pending []Message
 	var inputs []string
-	var previous string
+	var counts []int
 	for _, m := range messages {
 		if !valid(m.ID) || !valid(m.Text) || !valid(m.Speaker) {
 			return errors.New("memo: missing or invalid message field")
@@ -59,12 +58,16 @@ func (b *Bank) Record(ctx context.Context, stream string, messages []Message) er
 			continue
 		}
 		seen[m.ID] = m
-		line := m.Speaker + ": " + m.Text
+
 		row, err := b.rows.Read(ctx, "m:"+url.PathEscape(m.ID))
 		switch {
 		case errors.Is(err, table.ErrNotFound):
 			pending = append(pending, m)
-			inputs = append(inputs, previous+line)
+			parts := sentences(m.Text)
+			counts = append(counts, len(parts))
+			for _, part := range parts {
+				inputs = append(inputs, m.Speaker+": "+part+"\n")
+			}
 		case err != nil:
 			return fmt.Errorf("read message %q: %w", m.ID, err)
 		default:
@@ -76,7 +79,6 @@ func (b *Bank) Record(ctx context.Context, stream string, messages []Message) er
 				return fmt.Errorf("memo: conflicting message %q", m.ID)
 			}
 		}
-		previous = line + "\n"
 	}
 	if len(pending) == 0 {
 		return nil
@@ -85,10 +87,18 @@ func (b *Bank) Record(ctx context.Context, stream string, messages []Message) er
 	if err != nil {
 		return err
 	}
+	memories := make([]memory, len(pending))
+	for i, n := range counts {
+		memories[i], err = buildMemory(vectors[:n])
+		if err != nil {
+			return fmt.Errorf("index message %q: %w", pending[i].ID, err)
+		}
+		vectors = vectors[n:]
+	}
 	receipts := make([]table.Receipt, len(pending))
 	for i, m := range pending {
 		_, receipts[i] = b.rows.Write(ctx, "m:"+url.PathEscape(m.ID), func(row *table.Row) error {
-			for name, v := range map[string]any{"stream": stream, "at": m.At, "speaker": m.Speaker, "text": m.Text, "embedding": vectors[i]} {
+			for name, v := range map[string]any{"stream": stream, "at": m.At, "speaker": m.Speaker, "text": m.Text, "embedding": memories[i].vector, "chunks": memories[i].chunks} {
 				if err := row.Set(name, v); err != nil {
 					return fmt.Errorf("set %s: %w", name, err)
 				}

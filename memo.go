@@ -80,7 +80,7 @@ type batchEmbedder interface {
 type Config struct {
 	Generator Generator // Optional. Only Answer uses it.
 	Embedder  table.Embedder
-	Dims      int
+	Dims      int // Provider output width. Search uses up to the first 512 dimensions.
 }
 
 // Open binds one dedicated table. The caller retains ownership of store.
@@ -93,7 +93,8 @@ func Open(ctx context.Context, store *table.Store, name string, cfg Config) (*Ba
 		"speaker":   "TEXT",
 		"text":      "TEXT",
 		"at":        "DATETIME",
-		"embedding": fmt.Sprintf("VECTOR8(%d)", cfg.Dims),
+		"embedding": fmt.Sprintf("VECTOR8(%d)", min(cfg.Dims, messageDims)),
+		"chunks":    "BLOB",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open bank: %w", err)
@@ -147,11 +148,16 @@ func (b *Bank) embed(ctx context.Context, texts []string) ([][]float32, error) {
 		return nil, errors.New("memo: wrong embedding count")
 	}
 	for _, v := range vectors {
-		var norm float64
-		for _, x := range v {
-			norm += float64(x) * float64(x)
+		nonzero := false
+		for i, x := range v {
+			if math.IsInf(float64(x), 0) || math.IsNaN(float64(x)) {
+				return nil, errors.New("memo: invalid embedding")
+			}
+			if i < messageDims && x != 0 {
+				nonzero = true
+			}
 		}
-		if len(v) != b.cfg.Dims || norm == 0 || math.IsInf(norm, 0) || math.IsNaN(norm) {
+		if len(v) != b.cfg.Dims || !nonzero {
 			return nil, errors.New("memo: invalid embedding")
 		}
 	}

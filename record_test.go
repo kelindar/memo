@@ -41,7 +41,7 @@ func TestRecord(t *testing.T) {
 	reopened, err := Open(ctx, b.store, "episodes", cfg)
 	require.NoError(t, err)
 	require.NoError(t, reopened.Record(ctx, "s", []Message{first, second}))
-	assert.Equal(t, []string{"A: report", "A: report\nB: pdf"}, inputs)
+	assert.Equal(t, []string{"A: report\n", "B: pdf\n"}, inputs)
 	assert.Error(t, b.Record(ctx, "other", []Message{first}))
 	changed := first
 	changed.Text = "modified"

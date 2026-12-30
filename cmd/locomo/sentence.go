@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kelindar/floats"
 )
 
 // Sentence vectors are temporary and keyed to the original turn within one history.
@@ -15,8 +17,10 @@ type sentenceIndex map[time.Time][]sentenceVector
 
 type sentenceVector struct {
 	text   string
-	peaks  [2]float32
-	values [512]int8
+	peaks  []float32
+	values []int8
+	q4     floats.Q4
+	q8     floats.Q8
 }
 
 func (r *router) indexSentences(ctx context.Context, s sample, gate bool) (sentenceIndex, error) {
@@ -33,6 +37,13 @@ func (r *router) indexSentences(ctx context.Context, s sample, gate bool) (sente
 		}
 		fmt.Printf("%s sentence gate: kept=%d total=%d refused=%d\n", s.ID, len(docs), total, refused)
 	}
+	return r.embedSentences(ctx, docs)
+}
+
+func (r *router) embedSentences(ctx context.Context, docs []passage) (sentenceIndex, error) {
+	return r.embedWidth(ctx, docs, 512)
+}
+func (r *router) embedWidth(ctx context.Context, docs []passage, width int) (sentenceIndex, error) {
 	texts := make([]string, len(docs))
 	for i, d := range docs {
 		texts[i] = d.msg.Speaker + ": " + d.child + "\n"
@@ -46,37 +57,55 @@ func (r *router) indexSentences(ctx context.Context, s sample, gate bool) (sente
 	}
 	index := sentenceIndex{}
 	for i, d := range docs {
-		var v sentenceVector
-		if len(vectors[i]) < len(v.values) {
+		if len(vectors[i]) < width {
 			return nil, fmt.Errorf("short sentence vector at %d", i)
 		}
+		v := quantizeWidth(vectors[i][:width])
 		v.text = d.child
-		// Match the offline probe's two independently scaled 256-dimensional blocks.
-		for j, x := range vectors[i][:512] {
-			v.peaks[j/256] = max(v.peaks[j/256], x, -x)
-		}
-		for j, x := range vectors[i][:512] {
-			if peak := v.peaks[j/256]; peak > 0 {
-				v.values[j] = int8(math.Round(float64(x) * 127 / float64(peak)))
-			}
-		}
 		index[d.msg.At] = append(index[d.msg.At], v)
 	}
 	return index, nil
 }
 
+func quantize(vector []float32) sentenceVector {
+	return quantizeWidth(vector[:512])
+}
+func quantizeWidth(vector []float32) sentenceVector {
+	v := sentenceVector{peaks: make([]float32, len(vector)/256), values: make([]int8, len(vector))}
+	// Match the offline probe's two independently scaled 256-dimensional blocks.
+	for j, x := range vector {
+		v.peaks[j/256] = max(v.peaks[j/256], x, -x)
+	}
+	for j, x := range vector {
+		if peak := v.peaks[j/256]; peak > 0 {
+			v.values[j] = int8(math.Round(float64(x) * 127 / float64(peak)))
+		}
+	}
+	return v
+}
+
 func (v *sentenceVector) similarity(query []float32) float64 {
+	if n := v.q4.Len(); n != 0 {
+		return float64(v.q4.Cosine(query[:n]))
+	}
+	if n := v.q8.Len(); n != 0 {
+		return float64(v.q8.Cosine(query[:n]))
+	}
 	var decoded [512]float32
 	for i, x := range v.values {
 		decoded[i] = float32(float64(x) * float64(v.peaks[i/256]) / 127)
 	}
-	return cosine(query[:512], decoded[:])
+	return cosine(query[:len(v.values)], decoded[:len(v.values)])
 }
 
 func (index sentenceIndex) evidence(hits []candidate, query []float32, words []string, variant string) string {
 	best := make(map[time.Time]float64, len(hits))
 	excerpts := make(map[time.Time]string, len(hits))
 	for at, vecs := range index {
+		if variant == "raw-next-unit-window" {
+			best[at], excerpts[at] = bestWindow(vecs, query[:512])
+			continue
+		}
 		for i := range vecs {
 			score := vecs[i].similarity(query)
 			if i == 0 || score > best[at] {
@@ -101,6 +130,9 @@ func (index sentenceIndex) evidence(hits []candidate, query []float32, words []s
 	rankPlan(hits, words)
 	for i, h := range hits {
 		hits[i].fact = excerpts[h.message.At]
+	}
+	if variant == "raw-next-unit-window" {
+		variant = "raw-next-sentence-gate"
 	}
 	return packDialogue(hits, words, variant)
 }

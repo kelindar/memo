@@ -32,6 +32,10 @@ const calendarRule = "For each event note the speaker, mention date and event da
 const joinRule = "For multi-part questions, collect all relevant episodes for the target person across dates. Link replies, pronouns and renamed items to the right subject using nearby context. Check each requested part against that evidence, remove duplicates, and return the complete set concisely. Do not transfer another speaker's experiences.\n"
 
 func trialBatches(variant string) int {
+	switch variant {
+	case "raw-next-unit-derived", "raw-next-unit-long", "raw-next-unit-small", "raw-next-unit-derived-small", "raw-next-unit-q4-256", "raw-next-unit-q8-256", "raw-next-unit-q4-512", "raw-next-unit-q8-512", "raw-next-unit-q4-m1024", "raw-next-unit-q4-m2048", "raw-next-unit-q4-m4096":
+		return 10
+	}
 	if variant == "raw-next-preserve" {
 		return 20
 	}
@@ -52,7 +56,7 @@ func trialIndices(s sample, n, batch, batches int) ([]int, string) {
 	return indices, fmt.Sprintf("batch%d", batch)
 }
 
-func (r *router) focusTrial(ctx context.Context, s sample, rows *table.Table, embed embedder, variant string, n, batch int) ([]verdict, error) {
+func (r *router) focusTrial(ctx context.Context, s sample, rows *table.Table, embed embedder, variant string, n, batch int, units *unitIndex) ([]verdict, error) {
 	if n == 0 {
 		n = 20
 	}
@@ -112,7 +116,9 @@ func (r *router) focusTrial(ctx context.Context, s sample, rows *table.Table, em
 			}
 		}
 		var evidence, preview, answer string
-		if index != nil {
+		if units != nil {
+			evidence, err = units.evidence(ctx, v, terms(q.Question), variant)
+		} else if index != nil {
 			var hits []candidate
 			hits, _, err = messageHits(ctx, rows, v, variant)
 			if err == nil {
@@ -370,7 +376,6 @@ func packSelected(hits []candidate, named bool, remaining int, lexical, weekdays
 // Replay the public API while preserving the original Qwen batch cache keys.
 func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store, name string, embed embedder, n, batch int) ([]verdict, error) {
 	var pages [][]memo.Message
-	var messages []memo.Message
 	var lines []string
 	known := map[string]string{}
 	for i := 1; s.Conversation[fmt.Sprintf("session_%d", i)] != nil; i++ {
@@ -379,10 +384,11 @@ func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store,
 			return nil, err
 		}
 		pages = append(pages, page)
-		messages = append(messages, page...)
 		for _, m := range page {
 			known[m.ID] = ""
-			lines = append(lines, m.Speaker+": "+m.Text)
+			for _, part := range sentences(m.Text) {
+				lines = append(lines, m.Speaker+": "+part+"\n")
+			}
 		}
 	}
 	for _, queries := range queryBatches(s, known) {
@@ -390,7 +396,7 @@ func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store,
 			return nil, err
 		}
 	}
-	if _, err := embed(ctx, contextInputs(messages, lines)); err != nil {
+	if _, err := embed(ctx, lines); err != nil {
 		return nil, err
 	}
 	var evidence, question string

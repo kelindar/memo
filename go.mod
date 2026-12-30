@@ -3,6 +3,7 @@ module github.com/kelindar/memo
 go 1.27.0
 
 require (
+	github.com/kelindar/floats v0.3.3
 	github.com/kelindar/s3 v0.4.4
 	github.com/kelindar/table v0.6.2
 	github.com/stretchr/testify v1.12.1
@@ -12,7 +13,6 @@ require (
 require (
 	github.com/kelindar/binary v1.2.3 // indirect
 	github.com/kelindar/bitmap v1.7.0 // indirect
-	github.com/kelindar/floats v0.3.3 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b // indirect
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1 // indirect

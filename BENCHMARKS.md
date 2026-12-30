@@ -1,5 +1,213 @@
 # Memory benchmark results
 
+## Message vector width with 512-dimensional Q4 chunks
+
+The library now uses 512 dimensions for both the VECTOR8 message index and the packed Q4 chunks. The runner tested wider message vectors by pooling longer prefixes of the same Qwen3 sentence embeddings over the original sentence ranges. The partitioner and Q4 chunk scorer always used 512 dimensions. All trials used 17,111 sentence inputs, 5,882 messages, 11,012 chunks and the same 8 KiB evidence budget.
+
+| Message width | Correct / 1,986 | Accuracy | Gains / losses vs 512 | Multi-hop / 282 | Estimated MiB | Median / p95 retrieval ms | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 512 | 1,607 | 80.92% | — | 170 | 6.64 | 3.98 / 5.00 | cached |
+| 1,024 | 1,592 | 80.16% | 46 / 61 | 160 | 9.51 | 4.00 / 5.02 | 0.316026755 |
+| 2,048 | 1,592 | 80.16% | 49 / 64 | 163 | 15.26 | 4.00 / 5.50 | 0.317787678 |
+| 4,096 | 1,597 | 80.41% | 57 / 67 | 160 | 26.74 | 4.71 / 6.01 | 0.314329123 |
+
+The paired 95% bootstrap intervals for accuracy differences against 512 all include zero (ten histories, 10,000 draws, Python Random seed 42, weighted by question count). Larger vectors showed no reliable advantage. Payload estimates include attributed text, one byte per message dimension and 289 bytes per chunk, excluding Table overhead. Timings are a single local runner measurement of Table search through evidence packing with cached query vectors, rotating the order of the four widths for each question. They exclude ingestion, API calls and grading. The runner holds the secondary index in memory.
+
+Direct OpenAI Luna Flex handled reading and grading. All OpenRouter Qwen3 vectors came from cache. The 30 batches cost $0.948143556 combined, peaking at $0.033071758 per batch. Offline replay matched all 5,958 evidence strings and grades. One duplicated question in the 2,048-dimensional run (conv-48 indices 67 and 96) replayed with the other cached answer wording. Maximum evidence was 8,192 bytes.
+
+For offline replay use batch 0. Paid runs use batches 1 through 10 separately with `-budget 0.095`.
+
+```powershell
+foreach ($v in 'q4-512','q4-m1024','q4-m2048','q4-m4096') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+## Q4 and Q8 chunk vectors at 8 KiB
+
+All four trials used the same 1,986 text-only LoCoMo questions and the same semantic partitions, 512-dimensional VECTOR8 message vectors, ranking rules, reader and grader. Only the secondary chunk encoding and query prefix width changed. The runner encodes the original chunk sum with kelindar/floats v0.3.3 and scores the packed vector directly against the float32 query. Each variant uses 17,111 sentence inputs, 5,882 derived message vectors and 11,012 chunk vectors.
+
+| Chunk format | Correct | Accuracy | Gains / losses vs library | Multi-hop / 282 | Bytes per chunk | Estimated MiB | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Library int8, 256d | 1,608 | 80.97% | — | 164 | 261 | 6.35 | cached |
+| Q4, 256d | 1,592 | 80.16% | 38 / 54 | 162 | 145 | 5.13 | 0.308324419 |
+| Q8, 256d | 1,602 | 80.66% | 25 / 31 | 162 | 273 | 6.47 | 0.152547282 |
+| Q4, 512d | 1,607 | 80.92% | 57 / 58 | 170 | 289 | 6.64 | 0.298471446 |
+| Q8, 512d | 1,605 | 80.82% | 57 / 60 | 166 | 545 | 9.33 | 0.122919826 |
+
+Storage estimates include 767,852 attributed text bytes, 512 bytes per message vector, packed chunk bytes and one sentence count byte per chunk. They exclude Table overhead and temporary copies. Q4 at 512 dimensions tied the library on standard questions (1,203/1,540) and lost one adversarial answer overall. Its paired 95% bootstrap interval versus the library was −1.08 to +0.93 percentage points across ten histories (10,000 draws, Python Random seed 42, weighted by question count).
+
+The 40 batches used direct OpenAI Luna Flex for answering and grading and cached OpenRouter Qwen3 Embedding 8B vectors. Total incremental spend was $0.882262973 with a maximum of $0.032257012 against a $0.095 cap. The baseline replay matched the original 80.97% trial. All 7,944 evidence strings, answers and grades matched offline replays. Peak evidence was 8,192 bytes for every trial.
+
+For offline replay use batch 0. Paid evaluation uses batches 1 through 10 separately with `-budget 0.095`.
+
+```powershell
+foreach ($v in 'q4-256','q8-256','q4-512','q8-512') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+## Public library replay
+
+The public `Record` and `Answer` path matched the 512-dimensional Q4 trial on every evidence string, answer and grade. On the 1,986 text-only LoCoMo questions it scored **1,607/1,986 (80.92%)** overall, 1,203/1,540 on standard questions and 404/446 on adversarial questions. Peak evidence was 8,192 bytes. The runner used one stream per session, cached Qwen3 embeddings and cached Luna answers and grades. The replay incurred zero additional API spend.
+
+The library stores 5,882 derived 512-dimensional VECTOR8 message vectors and 11,012 compact 512-dimensional Q4 chunks in one Table. Each chunk takes 289 bytes including a one-byte sentence count. Estimated text and vector payload is 6.64 MiB before Table metadata. Historical library comparisons describe the implementation at the time of each experiment. The preceding int8 library scored 1,608/1,986 (80.97%) and used 6.35 MiB.
+
+```sh
+go run ./cmd/locomo -focus-trial library -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
+```
+
+## Compact semantic chunks at 8 KiB
+
+The fixed semantic partition baseline replayed at 1,601 of 1,986 correct. All four trials kept the same reader, grader, partition objective, lexical scoring and packing. Gains and losses are paired by history and question index.
+
+| Trial | Correct | Accuracy | Gains / losses | Embedding inputs | Stored vectors | Estimated MiB | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Fixed semantic chunks | 1,601 | 80.61% | — | 22,993 | 16,894 | 9.07 | cached |
+| 1. Derived message vectors | 1,597 | 80.41% | 68 / 72 | 17,111 | 16,894 | 9.07 | 0.320664187 |
+| 2. Selective splitting | 1,590 | 80.06% | 66 / 77 | 18,918 | 12,198 | 6.74 | 0.324535305 |
+| 3. Compact chunks | 1,589 | 80.01% | 52 / 64 | 22,993 | 16,894 | 6.33 | 0.320952104 |
+| 1 + 3. Derived messages and compact chunks | 1,608 | 80.97% | 79 / 72 | 17,111 | 16,894 | 6.33 | 0.319226082 |
+
+1. Embed sentences only. Normalize each partitioned chunk vector, sum with equal weights, then normalize the result to obtain the 512-dimensional message vector stored in Table. This saves 5,882 provider inputs. The derived message vectors remain in the storage count.
+2. Embed every message and only embed sentences for messages with at least three sentences. Keep the partitioned chunks for the 2,500 messages with adjacent sentence cosine below 0.65 somewhere in the message. Other messages retain their independent rank and lexical excerpts.
+3. Partition at 512 dimensions and retain only the first 256 dimensions of each chunk for cosine retrieval. The combined variant derives message vectors before truncation.
+
+The estimated payload includes 767,852 attributed text bytes, 5,882 VECTOR8(512) message vectors and either 520 or 260 bytes per in-memory chunk including scales. It excludes Table metadata, indexes, working copies and Go overhead. Embedding inputs exclude queries and count texts before batching or cache reuse. All variants use Qwen3 Embedding 8B via OpenRouter, with no generative ingestion or Decisions.
+
+The combination gained five multi-hop and five single-hop answers, lost two temporal and one adversarial answer, and tied on open-domain. A paired bootstrap over ten histories (10,000 draws, Python Random seed 42, weighted by question count) gave a 95% interval of −0.60 to +1.21 percentage points versus baseline. The storage savings are clear. The accuracy difference remains uncertain.
+
+Direct OpenAI Luna Flex answered and graded. The 40 invocations cost $1.285377678 combined including cache reuse, with a maximum of $0.034553742 against a $0.095 cap. Offline replay matched all 7,944 evidence strings and grades. One answer differed in phrasing for compact chunks alone, where conv-48 indices 42 and 91 repeated the same prompt and the cache retained the response from index 91. Peak evidence was 8,192 bytes for every variant.
+
+For offline replay use batch 0 below. Paid evaluation uses batches 1 through 10 separately with `-budget 0.095`.
+
+```powershell
+foreach ($v in 'derived','long','small','derived-small') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+## Semantic chunks inside messages at 8 KiB
+
+All three trials keep the same 5,882 independent 512-dimensional message vectors in Table. They embed all 17,111 speaker-attributed sentences once using cached OpenRouter Qwen3 embeddings and no generation or Decisions. The runner averages reciprocal ranks for the message and its best matching span. It uses the winning span as the excerpt for lower-ranked messages. BM25, speaker routing, byte packing, direct OpenAI Luna Flex reader and grader stay fixed. All trials cover 1,986 questions.
+
+| Method | Correct | Accuracy | Multi-hop / 282 | Embedding inputs | Stored vectors | Estimated MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Independent messages | 1,574 | 79.25% | 150 | 5,882 | 5,882 | 3.60 |
+| Individual sentences | 1,580 | 79.56% | 169 | 22,993 | 22,993 | 12.09 |
+| Fixed semantic chunks | 1,601 | 80.61% | 159 | 22,993 | 16,894 | 9.07 |
+| Query-time windows | 1,593 | 80.21% | 168 | 22,993 | 22,993 | 12.09 |
+| Dual logical with Decisions | 1,605 | 80.82% | 169 | 8,291 | 8,291 | 6.95 |
+
+The individual-sentence control ranks each sentence separately. Fixed chunks use dynamic programming within each message to maximize the sum of pairwise cosine similarities minus 0.65 per pair within each chunk, capped at three consecutive sentences. The index stores 11,012 quantized sums of normalized sentence vectors alongside the messages. Query-time windows score every contiguous span of one to three sentences against the query using cosine similarity to that sum. All methods inherit the punctuation-based splitter. Storage counts unique attributed text, 512 bytes per primary vector and 520 per secondary vector, excluding temporary copies, indexes and metadata.
+
+The fixed method gained 112 and lost 85 answers against independent messages, improving in eight histories. A paired bootstrap over ten histories (10,000 draws, Python Random seed 42, weighted by question count) gives a 95% interval of −0.22 to +2.95 percentage points. Against dual logical it gained 82 and lost 86. These are development comparisons on repeatedly evaluated histories.
+
+The experiments adapt global partitioning from [QESChunker](https://arxiv.org/abs/2610.36557) and query-dependent boundaries from [QASC](https://arxiv.org/abs/2605.22834). We used no question–evidence supervision and scored bounded windows exhaustively. [Caspari et al.](https://arxiv.org/abs/2608.16586) motivate comparing costs alongside accuracy.
+
+All 5,958 evidence strings, answers and grades matched zero-budget replay. Peak evidence was 8,192 bytes. Accounted costs were $0.330980096 for sentences, $0.471563418 for fixed chunks and $0.320570536 for windows. Total $1.123114050 includes retained failure reservations and two separate recovery runs ($0.008807001 and $0.008412700) after connection errors interrupted fixed batches 2 and 3. The highest individual invocation was $0.093909660. Including recovery, those two logical shards exceeded $0.10 each.
+
+For offline replay use batch 0. Paid evaluation uses batches 1 through 5 separately with `-budget 0.095`.
+
+```powershell
+foreach ($v in 'spans','partition','window') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+## Query-time context at 512 dimensions and 8 KiB
+
+Both trials store one speaker-attributed message and one VECTOR8(512) per row. They normalize the first 512 dimensions of each cached Qwen3 vector. Ingestion uses no grouping, Decisions or generation. Both keep the same BM25, speaker weighting, neighbor promotion, compression, reader and grader.
+
+| Trial | Correct / 1,986 | Accuracy | Embedding inputs | Stored vectors | Estimated MiB | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Dual logical baseline | 1,605 | 80.82% | 8,291 | 8,291 | 6.95 | cached |
+| Independent messages | 1,574 | 79.25% | 5,882 | 5,882 | 3.60 | 0.325645656 |
+| Query-time pooling | 1,568 | 78.95% | 5,882 | 5,882 | 3.60 | 0.324070109 |
+
+Pooling computes cosine similarity against the sum of the previous, current and next vectors within a session, weighted 1, 2 and 1. It averages the pooled and independent reciprocal ranks before lexical fusion. Compared with independent messages, pooling fixed 71 answers and lost 77. Net changes were 0 multi-hop, +8 temporal, −3 open-domain, −10 single-hop and −1 adversarial. Independent messages trailed dual logical by 31 answers, including 19 multi-hop.
+
+Storage estimates count 767,852 bytes of attributed text plus 512 bytes per message, excluding Table overhead. All ten paid batches used direct OpenAI Luna Flex for answering and grading and cached OpenRouter Qwen3 embeddings. Total spend was $0.649715765 with a maximum of $0.065953107 per batch. Offline replay matched all 3,972 evidence strings, answers and grades. Peak evidence was 8,192 bytes in both trials.
+
+For offline replay use batch 0 below. Paid evaluation uses batches 1 through 5 separately with `-budget 0.095`.
+
+```powershell
+foreach ($v in 'message','late') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+## Semantic message grouping at 8 KiB
+
+All four variants used the full 1,986-question LoCoMo set. The dual logical baseline replayed at 1,605 correct. Gains and losses compare answers at the same conversation and question index.
+
+| Trial | Correct | Accuracy | Gains / losses | Embedding inputs | Stored vectors | Estimated MiB | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Dual logical | 1,605 | 80.82% | — | 8,291 | 8,291 | 6.95 | cached |
+| A · Adjacent | 1,526 | 76.84% | 70 / 149 | 5,882 | 3,032 | 2.22 | 0.323456779 |
+| B · Running centroid | 1,536 | 77.34% | 79 / 148 | 5,882 | 2,568 | 1.99 | 0.322328809 |
+| C · Adaptive | 1,525 | 76.79% | 69 / 149 | 5,882 | 2,994 | 2.20 | 0.323646507 |
+| D · Centroid plus messages | 1,562 | 78.65% | 81 / 124 | 5,882 | 8,450 | 4.91 | 0.324039198 |
+
+Each variant embeds each speaker-prefixed message once, normalizes the first 512 Qwen3 dimensions and stores the normalized sum for each group in Table as VECTOR8(512). Groups end at six turns or the session boundary. A compares consecutive messages and B compares the incoming message with the running centroid. Both join at cosine ≥0.65, near the median of cached adjacent similarities. C compares consecutive messages against the mean of up to four preceding similarities within the session, starting at 0.65. D reuses B's groups and averages reciprocal ranks for group and individual message matches. It keeps all 5,882 message vectors in memory at 520 bytes each including quantization scales.
+
+Inputs count transcript embeddings before caching, excluding queries and locally computed centroids. Estimated storage includes attributed text and vector payloads only. All variants retain the original turns, lexical scoring, speaker and neighbor weighting, and chronological packing. They use no Decisions or generated text at ingestion. Lower-ranked messages use lexical excerpts. The reference also changes vector width and uses Decisions-selected sentence vectors for ranking and excerpts, so the difference from the reference cannot be attributed solely to grouping.
+
+D gained 26 correct answers over B. Against dual logical, D lost 22 net multi-hop answers, 7 temporal, 13 single-hop and 4 adversarial, and gained 3 open-domain. Direct OpenAI Luna Flex answered and graded. All OpenRouter Qwen3 embeddings came from cache. The 20 batches cost $1.293471293 total with a maximum of $0.065513262. Offline replays matched all 7,944 evidence strings, answers and grades. Peak evidence was 8,192 bytes in every variant.
+
+For offline replay, use the following command. For paid evaluation replace batch 0 with each of 1 through 5 and set the budget to 0.095 per invocation.
+
+```powershell
+foreach ($v in 'adjacent','centroid','adaptive','retain') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+## Decisions for logical grouping at 8 KiB
+
+On all 1,986 LoCoMo questions, `raw-next-unit-decide` scored **1,595 (80.31%)** against **1,605 (80.82%)** for dual logical. It gained 66 answers and lost 76. Net changes were −2 multi-hop, 0 temporal, +3 open-domain, −5 single-hop and −6 adversarial.
+
+Direct OpenAI Luna Decisions scored adjacent different-speaker turns within sessions, in batches of up to 64 pairs. It approved 5,359 of 5,610 boundaries at probability ≥0.5 with zero refusals. Taking the earliest available non-overlapping pair yielded 2,780 pairs and 322 singletons. Only the grouping rule changed. The same 1,024-dimensional primary vectors, 3,904 selected sentence vectors, ranking, reader and grader were used. The representation shrank from 8,291 to 7,006 embeddings and from 6.95 to 5.70 MiB using the payload estimate below.
+
+Total accounted spend was $0.455081238 including an interrupted ingestion run ($0.093654800), a 100-question pilot ($0.054482086) and five full evaluation batches ($0.306944352 combined). Each invocation was capped at $0.095. OpenRouter handled only Qwen3 embeddings. The pilot did not add questions to the score. Offline replay matched every evidence string, answer and grade, with peak evidence of 8,192 bytes.
+
+```powershell
+go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial raw-next-unit-decide -trial-batch 0 -budget 0
+```
+
+## Logical exchanges and sentence-only storage at 8 KiB
+
+Each variant covered all 1,986 LoCoMo questions with the same reader, grader and evidence limit. The reference is the Decisions-filtered sentence benchmark below, replayed at 1,623 correct. Gains and losses are paired against that run.
+
+| Trial | Correct | Accuracy | Gains / losses | Embeddings | Text MiB | Vector MiB | Total MiB | Incremental USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Filtered sentence reference | 1,623 | 81.72% | — | 9,786 | 0.73 | 24.91 | 25.64 | cached |
+| Sentence only | 1,497 | 75.38% | 75 / 201 | 3,904 | 0.28 | 1.91 | 2.18 | 0.322924720 |
+| Logical exchanges | 1,558 | 78.45% | 65 / 130 | 4,387 | 0.73 | 4.28 | 5.02 | 0.327119623 |
+| Filtered exchanges | 1,502 | 75.63% | 68 / 189 | 2,165 | 0.50 | 2.11 | 2.61 | 0.324785986 |
+| Selective embedding | 1,520 | 76.54% | 67 / 170 | 2,165 | 0.73 | 2.11 | 2.85 | 0.321748916 |
+| Dual logical | 1,605 | 80.82% | 58 / 76 | 8,291 | 0.73 | 6.22 | 6.95 | 0.324148662 |
+
+The deterministic grouping pairs a turn containing a question mark with the immediate reply by a different speaker in the same session. Each turn belongs to one group. Unpaired turns stand alone. Each turn inherits the vector rank of its group before BM25, speaker weighting and turn-level packing. The grouping changes the unit of storage and embedding. It does not force both sides of an exchange into the final context.
+
+- Sentence only stores one speaker-attributed row per retained sentence with a 512-dimensional VECTOR8 vector. No parent text is available for retrieval.
+- Logical exchanges store and embed the full group using 1,024 dimensions. This variant requires no Decisions.
+- Filtered exchanges keep a complete group if any sentence passed the original 0.5 Decisions threshold. The full retained group is embedded.
+- Selective embedding stores all exchanges and embeds only the retained portions of each group. The 2,222 groups without retained sentences have no vector and remain eligible for lexical and neighbor retrieval.
+- Dual logical combines 4,387 full exchange vectors with 3,904 selected sentence vectors. The reference instead uses 5,882 contextual 4,096-dimensional message vectors plus the same 3,904 sentence vectors. The comparison changes both granularity and primary dimensions.
+
+The storage columns estimate unique UTF-8 narrative bytes (including speaker labels) and vector payloads, rounded independently. Primary VECTOR8 payloads count one byte per dimension. Secondary sentence vectors count 520 bytes each including scales. The latter are held in memory outside Table. Totals exclude keys, timestamps, duplicate text in working memory, metadata, indexes and write history. The benchmark counts vectors in the representation, excluding queries.
+
+Direct OpenAI Luna Flex answered and graded. Decisions variants reused the exact direct OpenAI Luna Decisions cache from the reference. OpenRouter handled only Qwen3 Embedding 8B. The 25 batches cost $1.620727907 including cache reuse, with a maximum of $0.067457335 against a $0.095 per-batch cap. All 9,930 evidence strings, answers and verdicts matched zero-budget replays. Peak evidence was 8,192 bytes for each variant.
+
+```powershell
+foreach ($v in 'sentence','logical','filter','select','dual') {
+    go run ./cmd/locomo -mode focused -kib 8 -read -openai -n 0 -focus-trial "raw-next-unit-$v" -trial-batch 0 -budget 0
+}
+```
+
+For paid runs, prepare the Decisions cache as described below and run batches 1–5 separately with `-budget 0.095`.
+
 ## Sentence vectors and selective indexing at 8 KiB
 
 Each trial answered all 1,986 LoCoMo questions with the library's speaker-selective packing, reader and grader. The original 5,882 contextual message vectors remain in Table. The benchmark adds a temporary in-memory sentence index per history. It uses the first 512 dimensions of speaker-prefixed Qwen3 Embedding 8B sentence vectors, quantized to signed bytes in two blocks of 256 values, with one float32 scale per block. Cosine similarity uses the first 512 dimensions of the existing question vector. No additional query embedding is required.
@@ -133,10 +341,6 @@ For uncached runs use batches 1 through 5 separately with `-budget 0.095`.
 ## Raw message library
 
 The public Record and Answer replay matched the speaker-selective compression trial on every evidence string, answer and grade across all 1,986 text-only LoCoMo questions. It scored **1,593/1,986 (80.21%)** overall, 1,184/1,540 on standard questions and 409/446 on adversarial questions. Peak evidence was 8,192 bytes. One stream and one Record call per session preserved dialogue boundaries. The replay used cached Qwen3 vectors and Luna responses and incurred zero additional API cost. Each of 5,882 messages has one embedding. The runner rejects generation during library ingestion.
-
-```sh
-go run ./cmd/locomo -focus-trial library -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0
-```
 
 The sections below describe experiments at the time they ran. The runner retains the previous episode implementation for historical comparisons.
 

@@ -719,7 +719,7 @@ func run(ctx context.Context, r *router) error {
 	limit := flag.Int("limit", 0, "questions per history for -read, -compose or -facts (10 by default for experiments)")
 	dataset := flag.String("dataset", "locomo", "locomo, oracle, convo or actions")
 	only := flag.String("only", "", "comma-separated history IDs for a QA subset")
-	variants := []string{"library", "control", "speaker", "lexical", "dates", "both", "multihop", "captions", "factvectors", "entities", "relations", "diversify", "aggregate", "second", "atomic", "consolidated", "episode-memory", "fact-only", "raw-only", "raw-lexical", "raw-neighbors", "raw-both", "raw-chunks", "raw-fused", "raw-speaker", "raw-context", "raw-extract", "raw-route", "raw-combined", "raw-pack-selective", "raw-pack-sentences", "raw-pack-pairs", "raw-pack-simple", "raw-pack-duo", "raw-pack-all", "raw-next-pool", "raw-next-reader", "raw-next-adaptive", "raw-next-expand", "raw-next-all", "raw-next-window", "raw-next-caption", "raw-next-synthesis", "raw-next-joint", "raw-next-preserve", "raw-next-plan-expand", "raw-next-plan-split", "raw-next-plan-dates", "raw-next-plan-recall", "raw-next-plan-all", "raw-next-sentence-rank", "raw-next-sentence-excerpt", "raw-next-sentence-both", "raw-next-sentence-gate"}
+	variants := []string{"library", "control", "speaker", "lexical", "dates", "both", "multihop", "captions", "factvectors", "entities", "relations", "diversify", "aggregate", "second", "atomic", "consolidated", "episode-memory", "fact-only", "raw-only", "raw-lexical", "raw-neighbors", "raw-both", "raw-chunks", "raw-fused", "raw-speaker", "raw-context", "raw-extract", "raw-route", "raw-combined", "raw-pack-selective", "raw-pack-sentences", "raw-pack-pairs", "raw-pack-simple", "raw-pack-duo", "raw-pack-all", "raw-next-pool", "raw-next-reader", "raw-next-adaptive", "raw-next-expand", "raw-next-all", "raw-next-window", "raw-next-caption", "raw-next-synthesis", "raw-next-joint", "raw-next-preserve", "raw-next-plan-expand", "raw-next-plan-split", "raw-next-plan-dates", "raw-next-plan-recall", "raw-next-plan-all", "raw-next-sentence-rank", "raw-next-sentence-excerpt", "raw-next-sentence-both", "raw-next-sentence-gate", "raw-next-unit-sentence", "raw-next-unit-logical", "raw-next-unit-filter", "raw-next-unit-select", "raw-next-unit-dual", "raw-next-unit-decide", "raw-next-unit-adjacent", "raw-next-unit-centroid", "raw-next-unit-adaptive", "raw-next-unit-retain", "raw-next-unit-message", "raw-next-unit-late", "raw-next-unit-spans", "raw-next-unit-partition", "raw-next-unit-window", "raw-next-unit-derived", "raw-next-unit-long", "raw-next-unit-small", "raw-next-unit-derived-small", "raw-next-unit-q4-256", "raw-next-unit-q8-256", "raw-next-unit-q4-512", "raw-next-unit-q8-512", "raw-next-unit-q4-m1024", "raw-next-unit-q4-m2048", "raw-next-unit-q4-m4096"}
 	trialBatch := flag.Int("trial-batch", -1, "full focus trial: 1-5 (1-20 for raw-next-preserve) for disjoint batches or 0 for all questions from cache")
 	experiment := flag.String("focus-trial", "", "paired 8 KiB trial: "+strings.Join(variants, ", "))
 	challenge := flag.String("challenge", "", "run a diagnostic: oracle, oracle-multihop, adjacent, terra, audit, turns, sentences, semantic, parent, reader, probes, localize, compact, validation")
@@ -996,12 +996,22 @@ func run(ctx context.Context, r *router) error {
 				return err
 			}
 			if strings.HasPrefix(*experiment, "raw-") {
-				rows, n, err := rawMemories(ctx, s, store, name, modelEmbed, *experiment)
+				var rows *table.Table
+				var n int
+				var units *unitIndex
+				if strings.HasPrefix(*experiment, "raw-next-unit-") {
+					units, err = r.buildUnits(ctx, s, store, name, modelEmbed, *experiment)
+					if err == nil {
+						rows, n = units.rows, len(units.groups)
+					}
+				} else {
+					rows, n, err = rawMemories(ctx, s, store, name, modelEmbed, *experiment)
+				}
 				if err != nil {
 					return err
 				}
 				retained[i] = n
-				verdicts[i], err = r.focusTrial(ctx, s, rows, modelEmbed, *experiment, *limit, *trialBatch)
+				verdicts[i], err = r.focusTrial(ctx, s, rows, modelEmbed, *experiment, *limit, *trialBatch, units)
 				return err
 			}
 			switch *mode {
@@ -1048,7 +1058,7 @@ func run(ctx context.Context, r *router) error {
 							return fmt.Errorf("%s consolidation: %w", s.ID, err)
 						}
 					}
-					verdicts[i], err = r.focusTrial(ctx, s, rows, modelEmbed, *experiment, *limit, *trialBatch)
+					verdicts[i], err = r.focusTrial(ctx, s, rows, modelEmbed, *experiment, *limit, *trialBatch, nil)
 					return err
 				}
 				if err := focused(ctx, s, b, *kib, *limit, *read); err != nil {

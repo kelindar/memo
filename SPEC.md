@@ -57,13 +57,13 @@ Open requires an embedder and a positive dimension. The bank borrows its provide
 
 ### Evidence retrieval
 
-Recall and Context embed the question with the Qwen retrieval instruction. Each query scans the bank with Table's VECTOR8 search, scores query words with BM25 and combines the two rankings by weighted reciprocal rank fusion. Scoring uses the entire bank, so CPU and memory use grow with bank size.
+Recall and Context embed the question once with the Qwen retrieval instruction. Table ranks message vectors by cosine similarity. Memo scores the chunks in each row against the same query prefix and ranks messages by their highest chunk similarity. It averages the two reciprocal ranks, then adds a BM25 reciprocal rank with weight 0.35 for positive keyword matches. Scoring scans the entire bank, so CPU and memory use grow with bank size.
 
 Within each stream, order neighbors by UTC time and break ties by message ID. Weight each hit by its own rank and its best neighbor's rank. Favor speakers named in the question. Time questions favor time expressions, comparisons balance speakers and list questions favor a spread of streams. Promote neighbors of the highest ranked turns.
 
 Recall runs on iteration and yields owned Episode values in relevance order. Each contains one original message, its ID as both episode ID and sole source, the speaker as cue, raw text as narrative and identical start and end times. An error yields a final zero value and error.
 
-When the question names a speaker, Context keeps ranks 1–8 verbatim for everyone and ranks 9–24 verbatim for named speakers only. A match requires the complete lowercased speaker label to equal a question token. With no match, Context keeps the first 16 hits verbatim. Other hits contribute one original sentence each. It skips records that cannot fit and renders selected messages chronologically. The default ceiling is 8 KiB of UTF-8 including dates and speaker labels. Negative limits fail. Answer sends the evidence and question to the generator once and returns the nonempty JSON answer field. Prompt and output bytes are outside the evidence limit.
+When the question names a speaker, Context keeps ranks 1–8 verbatim for everyone and ranks 9–24 verbatim for named speakers only. A match requires the complete lowercased speaker label to equal a question token. With no match, Context keeps the first 16 hits verbatim. Other hits contribute the highest-scoring chunk of one to three sentences each. It skips records that cannot fit and renders selected messages chronologically. The default ceiling is 8 KiB of UTF-8 including dates and speaker labels. Negative limits fail. Answer sends the evidence and question to the generator once and returns the nonempty JSON answer field. Prompt and output bytes are outside the evidence limit.
 
 ### Cursor ownership and timing
 
@@ -86,9 +86,13 @@ For Noeti, wake the worker after inactivity, with a maximum pending age for cont
 
 ## Storage and recovery
 
-A bank uses one dedicated table with a row per message. Its key is `m:` followed by the URL path-escaped message ID. The five columns are `stream TEXT`, `at DATETIME`, `speaker TEXT`, `text TEXT` and `embedding VECTOR8(Dims)`.
+A bank uses one dedicated table with a row per message. Its key is `m:` followed by the URL path-escaped message ID. Its columns are `stream TEXT`, `at DATETIME`, `speaker TEXT`, `text TEXT`, `embedding VECTOR8(min(Dims, 512))` and `chunks BLOB`. Use a fresh table for this schema. Keep the model and provider width fixed for a bank.
 
-Record borrows the input page for the call. Use immutable IDs unique across the bank, valid nonblank UTF-8 fields and timestamps representable in Unix nanoseconds. Within a page, the first distinct turn embeds as `speaker: text`. Each later embedding includes the preceding distinct turn separated by a newline. Only the current turn is stored as text. To preserve context across pages, repeat the preceding turn at the start of the next page. Matching IDs are skipped without embedding. Conflicting stream, timestamp, speaker or text fails before writing. Neighbors at query time span pages within a stream.
+`Dims` is the provider output width. The first 512 components (or all components for smaller vectors) must contain a nonzero value. Record splits each message on sentence punctuation followed by whitespace and embeds each sentence as `speaker: sentence` followed by a newline. The splitter is heuristic. It can split abbreviations and miss boundaries in languages without spaces.
+
+Memo quantizes the leading dimensions in blocks of up to 256 signed bytes with separate scales. Dynamic programming selects contiguous chunks of up to three sentences by maximizing the sum of pairwise cosine similarities minus 0.65 per within-chunk pair. Each chunk pools normalized sentences. The message vector is the normalized sum of the unit chunk vectors with equal weight per chunk. The BLOB stores each chunk in order as a one-byte sentence count and a packed `kelindar/floats.Q4` vector. Memo encodes the pooled sentence sum at up to 512 dimensions before the separate message normalization step. The final block is zero padded to a multiple of 32 dimensions. A 512-dimensional chunk takes 289 bytes including the count. The query is scored directly against the packed blocks. Use a new table when switching from the older int8 chunk format, even though both use a BLOB. Excerpts use the sentence counts to select text from the original message.
+
+Record borrows the input page for the call. Use immutable IDs unique across the bank, valid nonblank UTF-8 fields and timestamps representable in Unix nanoseconds. A message can be recorded independently of its neighbors. Matching IDs are skipped without embedding. Conflicting stream, timestamp, speaker or text fails before writing. Neighbors at query time span pages within a stream.
 
 Use one writer across processes. Record serializes local calls, validates all inputs, embeds missing rows and waits for Table receipts. Readers may observe a partial page. On error retry the same page. After an interrupted write the bank flushes and refreshes before checking existing IDs. Do not advance the host cursor until Record succeeds.
 
@@ -102,7 +106,7 @@ Noeti chooses banks from trusted execution context. Use one private user–teamm
 
 ## Benchmarks
 
-See [the public API replay](BENCHMARKS.md#raw-message-library). The following research plan includes historical episode comparisons maintained separately in the runner. Keep benchmark dependencies and provider credentials out of the library.
+See [the public API replay](BENCHMARKS.md#public-library-replay). The following research plan includes historical episode comparisons maintained separately in the runner. Keep benchmark dependencies and provider credentials out of the library.
 
 ### Comparisons
 

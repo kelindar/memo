@@ -63,10 +63,12 @@ func (b *Bank) Context(ctx context.Context, question string, maxBytes int) (stri
 }
 
 type candidate struct {
-	message  Message
-	stream   string
-	position int
-	score    float64
+	message    Message
+	stream     string
+	position   int
+	score      float64
+	chunkScore float64
+	lo, hi     int
 }
 
 func (b *Bank) rank(ctx context.Context, question string) ([]candidate, error) {
@@ -78,7 +80,8 @@ func (b *Bank) rank(ctx context.Context, question string) ([]candidate, error) {
 		return nil, err
 	}
 	var hits []candidate
-	for hit, err := range b.rows.Find(ctx, "embedding", vectors[0]) {
+	query := vectors[0][:min(messageDims, b.cfg.Dims)]
+	for hit, err := range b.rows.Find(ctx, "embedding", query) {
 		if err != nil {
 			return nil, fmt.Errorf("find evidence: %w", err)
 		}
@@ -86,10 +89,23 @@ func (b *Bank) rank(ctx context.Context, question string) ([]candidate, error) {
 		if err != nil {
 			return nil, err
 		}
-		hits = append(hits, candidate{message: m, stream: stream, score: 1 / float64(61+len(hits))})
+		data, _ := hit.Row.Get[[]byte]("chunks")
+		score, lo, hi, err := bestChunk(data, query)
+		if err != nil {
+			return nil, fmt.Errorf("read chunks for %q: %w", m.ID, err)
+		}
+		hits = append(hits, candidate{message: m, stream: stream, score: 1 / float64(61+len(hits)), chunkScore: score, lo: lo, hi: hi})
 	}
 	if len(hits) == 0 {
 		return nil, ctx.Err()
+	}
+	order := make([]int, len(hits))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(hits[b].chunkScore, hits[a].chunkScore) })
+	for rank, i := range order {
+		hits[i].score = (hits[i].score + 1/float64(61+rank)) * .5
 	}
 	words := terms(question)
 	addKeywords(hits, words)
@@ -118,7 +134,7 @@ func packMessages(hits []candidate, query []string, remaining int) string {
 			full = i < 8 || i < 24 && named(h)
 		}
 		if !full {
-			m.Text = extractSentence(m.Text, query)
+			m.Text = h.excerpt()
 		}
 		day := m.At.Format(time.DateOnly)
 		cost := len(m.Speaker) + len(m.Text) + 3
@@ -227,32 +243,6 @@ func rankDialogue(hits []candidate, words []string) {
 		hits[i].score = cost
 	}
 	slices.SortStableFunc(hits, func(a, b candidate) int { return cmp.Compare(a.score, b.score) })
-}
-
-// Keep one original sentence per lower-ranked turn. Favor lexical matches,
-// then substantive statements over short reactions and follow-up questions.
-func extractSentence(text string, query []string) string {
-	parts := sentences(text)
-	if len(parts) < 2 {
-		return text
-	}
-	best, value := text, -1
-	for _, part := range parts {
-		words := terms(part)
-		score := min(20, len(words))
-		if !strings.HasSuffix(part, "?") {
-			score += 8
-		}
-		for _, w := range query {
-			if len(w) >= 3 && !slices.Contains([]string{"what", "who", "when", "where", "how", "which", "did", "does", "the", "and", "was", "has", "have", "for", "with", "her", "his", "from", "their", "that", "are"}, w) && slices.Contains(words, w) {
-				score += 32
-			}
-		}
-		if score > value {
-			best, value = part, score
-		}
-	}
-	return best
 }
 
 func routeDialogue(hits []candidate, words []string) {
