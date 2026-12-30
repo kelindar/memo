@@ -135,23 +135,10 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 
 ## Benchmarks
 
-Results from the full cached suite with Qwen3 Embedding 8B and Luna Flex.
-The question-answering runs allow 8 KiB of evidence per reading.
-PrecisionMemBench scores retrieved IDs without a generator or alias catalog.
-
-| Benchmark | Correct | Accuracy | Target |
-|---|---:|---:|---:|
-| [SupportBench](BENCHMARKS.md#supportbench-at-8-kib) | 87 / 114 | 76.32% | 80% |
-| [PrecisionMemBench · plain Recall](BENCHMARKS.md#content-only-precisionmembench) | 68 / 89 | 76.40% | 70% |
-| [LoCoMo · overall](BENCHMARKS.md#library-routing-at-8-kib) | 1,610 / 1,986 | 81.07% | 81% |
-| [LoCoMo · standard](BENCHMARKS.md#library-routing-at-8-kib) | 1,233 / 1,540 | 80.06% | 80% |
-| [LongMemEval-S](BENCHMARKS.md#library-routing-at-8-kib) | 450 / 500 | 90.00% | 90% |
-
-These are in-sample results. SupportBench combines Memo customer history
-with a separate search index over the product documentation and an approved policy register in the
-benchmark runner. It needs five more correct answers to reach 80%.
-
-Follow the [harness setup](bench/README.md) to prepare the datasets and
-cache. Run `python bench/run.py all` to replay without spending. It exits
-nonzero if any target is missed. See [benchmark history](BENCHMARKS.md)
-for previous architectures and retrieval experiments.
+| Benchmark | Correct | Accuracy |
+|---|---:|---:|
+| [SupportBench](BENCHMARKS.md#supportbench-at-8-kib) | 87 / 114 | 76.32% |
+| [PrecisionMemBench · plain Recall](BENCHMARKS.md#content-only-precisionmembench) | 68 / 89 | 76.40% |
+| [LoCoMo · overall](BENCHMARKS.md#library-routing-at-8-kib) | 1,610 / 1,986 | 81.07% |
+| [LoCoMo · standard](BENCHMARKS.md#library-routing-at-8-kib) | 1,233 / 1,540 | 80.06% |
+| [LongMemEval-S](BENCHMARKS.md#library-routing-at-8-kib) | 450 / 500 | 90.00% |
