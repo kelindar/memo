@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540" role="img" aria-labelledby="title desc">
+<title id="title">Recording and finding a message</title>
+<desc id="desc">Mira asks for invoices as PDFs. Record stores her words and derived vectors in one row. Recall searches that row by text, message vector and chunk vectors to find her preference.</desc>
+<rect x="0" y="0" width="1200" height="540" rx="26" fill="#f5f8fd" stroke="none" stroke-width="1.6"/>
+<rect x="34" y="30" width="553" height="221" rx="20" fill="#ffffff" stroke="#cbd9eb" stroke-width="1.6"/>
+<rect x="60" y="54" width="44" height="44" rx="12" fill="#e7efff" stroke="none" stroke-width="1.6"/>
+<text x="119" y="87" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="31" font-weight="700" fill="#152d50">Record</text>
+<text x="62" y="219" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="21" font-weight="400" fill="#465e7e">Embed sentences and group related ones.</text>
+<rect x="60" y="118" width="501" height="60" rx="11" fill="#e7efff" stroke="none" stroke-width="1.6"/>
+<text x="78" y="157" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="23" font-weight="600" fill="#295fc2">“Please send my invoices as PDFs.”</text>
+<rect x="613" y="30" width="553" height="221" rx="20" fill="#ffffff" stroke="#cbd9eb" stroke-width="1.6"/>
+<rect x="639" y="54" width="44" height="44" rx="12" fill="#dcf7ef" stroke="none" stroke-width="1.6"/>
+<text x="698" y="87" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="31" font-weight="700" fill="#152d50">Recall</text>
+<text x="641" y="219" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="21" font-weight="400" fill="#465e7e">Rank by text, message and chunk similarity.</text>
+<rect x="639" y="118" width="501" height="60" rx="11" fill="#dcf7ef" stroke="none" stroke-width="1.6"/>
+<text x="657" y="157" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="23" font-weight="600" fill="#007864">How does Mira want her invoices?</text>
+<path d="M72 64h18q4 0 4 4v12q0 4-4 4H80l-7 6v-6h-1q-3 0-3-4V68q0-4 3-4zM75 72h13M75 78h8" fill="none" stroke="#295fc2" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M660 84a10 10 0 1 1 0-20 10 10 0 1 1 0 20M667 81l9 9" fill="none" stroke="#007864" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M310 252v66m-8-8 8 8 8-8" fill="none" stroke="#295fc2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M889 323v-66m-8 8 8-8 8 8" fill="none" stroke="#007864" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="327" y="294" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" fill="#295fc2">Write one row</text>
+<text x="906" y="294" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="20" font-weight="600" fill="#007864">Search locally</text>
+<rect x="34" y="324" width="1132" height="186" rx="20" fill="#19375d" stroke="none" stroke-width="1.6"/>
+<path d="M67 354h28v23H67zM67 362h28M76 362v15M86 362v15M67 370h28" fill="none" stroke="#abcdff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="109" y="375" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="27" font-weight="700" fill="white">One table per bank</text>
+<text x="945" y="374" font-family="Consolas, Liberation Mono, monospace" font-size="20" font-weight="400" fill="#b3d0f6">kelindar/table</text>
+<path d="M63 396H1137M584 411v78M864 411v78" fill="none" stroke="#48688d" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="65" y="433" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" fill="#bcd5f8">Original message</text>
+<text x="611" y="433" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" fill="#bcd5f8">Message vector</text>
+<text x="891" y="433" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" fill="#bcd5f8">Chunk vectors</text>
+<text x="65" y="473" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" fill="#80ead8">Mira</text>
+<text x="128" y="473" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="22" font-weight="400" fill="white">Please send my invoices as PDFs.</text>
+<text x="611" y="473" font-family="Consolas, Liberation Mono, monospace" font-size="21" font-weight="600" fill="white">VECTOR8</text>
+<text x="891" y="473" font-family="Consolas, Liberation Mono, monospace" font-size="21" font-weight="600" fill="white">Q4</text>
+<rect x="723" y="460.0" width="5" height="12" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="731" y="454.0" width="5" height="24" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="739" y="457.0" width="5" height="18" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="747" y="451.0" width="5" height="30" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="755" y="458.5" width="5" height="15" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="763" y="462.0" width="5" height="8" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="771" y="456.5" width="5" height="19" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="779" y="453.5" width="5" height="25" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="787" y="459.0" width="5" height="14" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="795" y="451.0" width="5" height="30" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="803" y="455.5" width="5" height="21" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="811" y="457.5" width="5" height="17" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="819" y="461.5" width="5" height="9" rx="2" fill="#8ebdff" stroke="none" stroke-width="1.6"/>
+<rect x="941" y="460.0" width="5" height="12" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="949" y="454.0" width="5" height="24" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="957" y="457.0" width="5" height="18" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="965" y="451.0" width="5" height="30" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="973" y="458.5" width="5" height="15" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="981" y="462.0" width="5" height="8" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="989" y="456.5" width="5" height="19" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="997" y="453.5" width="5" height="25" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1005" y="459.0" width="5" height="14" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1013" y="451.0" width="5" height="30" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1021" y="455.5" width="5" height="21" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1029" y="457.5" width="5" height="17" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1037" y="461.5" width="5" height="9" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1045" y="453.0" width="5" height="26" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1053" y="458.5" width="5" height="15" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1061" y="455.0" width="5" height="22" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1069" y="459.5" width="5" height="13" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1077" y="451.0" width="5" height="30" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1085" y="460.5" width="5" height="11" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1093" y="454.0" width="5" height="24" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+<rect x="1101" y="457.0" width="5" height="18" rx="2" fill="#75dfcc" stroke="none" stroke-width="1.6"/>
+</svg>

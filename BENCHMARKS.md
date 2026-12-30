@@ -1,5 +1,312 @@
 # Memory benchmark results
 
+## Content-only PrecisionMemBench
+
+**Current plain Recall scored 68/89 (76.40%)**, including 61/77 single cases and 7/12 session turns. The pinned upstream assertions verified the returned IDs. The library keeps a leading group of strong chunk similarities in hybrid order. A relative gap of 10% and a floor of 0.50 were calibrated on this fixture with Qwen3. Other models may require recalibration. The catalog-assisted Lookup diagnostic scored 83/89.
+
+### Earlier experiments
+
+All 89 cases used only the raw content string and a neutral speaker label. The provider received no catalog names or aliases. Session alias changes are therefore invisible to this trial. The original scoring, scope and relation rules still apply.
+
+| Retrieval | Single | Session | Overall |
+|---|---:|---:|---:|
+| Recall to the fixture limit | 11/77 | 0/12 | 11/89 (12.36%) |
+| Recall first result | 40/77 | 6/12 | 46/89 (51.69%) |
+| Recall followed by agreement of two Luna selectors | 64/77 | 8/12 | 72/89 (80.90%) |
+
+The best fixed chunk-similarity cutoff tested scored 61/89. A query-relative cutoff of two standard deviations above the mean scored 62/89. Each selector alone scored 70/89. Keeping their intersection is an in-sample experiment. It requires two model calls after retrieval and does not establish 80% for ordinary Recall. The initial experiments used 156 uncached Luna calls and one new embedding batch ($0.008243 total). The current selector sees a different candidate set after the Recall change.
+
+## SupportBench at 8 KiB
+
+The current [text-only harness](bench/README.md#supportbench) scored **87/114 (76.32%)** with one trap. It gained 55 answers and lost three relative to the first run.
+
+| Category | First run | Current |
+|---|---:|---:|
+| Manuals only | 16/26 | 23/26 |
+| Manuals and customer history | 6/26 | 14/26 |
+| Conflicting sources | 9/26 | 20/26 |
+| Approved exceptions and paired defaults | 4/36 | 30/36 |
+
+Of the original 79 misses, 44 lacked a cited manual page, 12 contained only excerpts and 23 included at least one complete cited page. A page match alone does not establish that the necessary facts were present. Changing the reader on the original evidence reached 53/114. Adding passage search and a separate approval register reached 82/114. Reading a longer customer history before searching the manuals reached 87/114. A variant with extra raw chat and revised instructions scored 84/114. All use an 8 KiB limit per reading. Multiple readings can consume more in total.
+
+### Original baseline
+
+The first [text-only SupportBench run](bench/README.md#supportbench) used Qwen3 and Luna Flex on all 114 questions with a shared manual bank, 20 isolated customer banks, 260 chats and 35 exception notes. Of the 837 PDF pages, 835 yielded text. The reader saw no gold answers, category labels, source annotations or trap text. The reference evaluator's rubric grades both required facts and incorrect claims.
+
+| Category | Correct | Accuracy |
+|---|---:|---:|
+| Manuals only | 16/26 | 61.54% |
+| Manuals and customer history | 6/26 | 23.08% |
+| Conflicting sources | 9/26 | 34.62% |
+| Approved exceptions and paired defaults | 4/36 | 11.11% |
+| Overall | 35/114 | 30.70% |
+
+Eight answers triggered a trap (7.02%). Peak evidence was 8,192 bytes. Preparation, reading and grading used 137 Qwen3 batches and 228 Luna calls for $0.034656606 total. The cached replay reproduced every answer and judgment. The original run omitted screenshots.
+
+## Library routing at 8 KiB
+
+Both live trials rebuilt the Table from source histories, called the public library and graded the returned answer. Both used the same routing policy. LongMemEval-S supplied a reference date through AnswerAt. Scores are in-sample. The original comparison below explains the calibration.
+
+| Dataset | Previous library | Routed library | Gained / lost |
+|---|---:|---:|---:|
+| LongMemEval-S | 431/500 | 450/500 (90.00%) | 30 / 11 |
+| LoCoMo standard | 1,207/1,540 | 1,233/1,540 (80.06%) | 73 / 47 |
+| LoCoMo overall | 1,610/1,986 | 1,610/1,986 (81.07%) | 78 / 78 |
+
+All 2,486 first-pass evidence hashes and grades matched the routed experiment. Four LoCoMo answers differed. The live embedding cache reuses the same vector for a search string that also occurred as a primary question. The historical experiment could use separate native 512-dimensional and truncated Qwen3 vectors for that string. Eight new Luna Flex calls including grading cost $0.00121520, with a maximum of $0.00055290 in any batch. The full cache-only rerun used zero API calls. These are incremental costs.
+
+Run `python bench/run.py longmemeval --trial live` and `python bench/run.py locomo --trial live`. With both routed controls available, `python bench/compare.py route live` compares grades by ID. Each evidence reading is capped at 8,192 UTF-8 bytes. See [answer routing](SPEC.md#answer-routing).
+
+## Adaptive ranking versus full routing
+
+The adaptive trial starts with the library's hybrid ranking. For each speaker, divide their median message size in bytes by the smallest speaker median. Scale each zero-based rank by `1 + (sizeRatio - 1) * (1 - relevance)` and sort ascending. Relevance is the best chunk cosine for the message, scaled from zero at or below the corpus median to one at the peak. A single speaker or a flat upper range leaves the order unchanged. This uses no language rules, role names or generated ingestion data. The structured reader retries once on abstention with the original hybrid evidence. It skips planning, nearby-turn search, scope checks and draft review.
+
+| Dataset | Full routing | Adaptive | Gained / lost |
+|---|---:|---:|---:|
+| LongMemEval-S | 450/500 (90.00%) | 447/500 (89.40%) | 13 / 16 |
+| LoCoMo overall | 1,610/1,986 (81.07%) | 1,611/1,986 (81.12%) | 52 / 51 |
+| LoCoMo standard | 1,233/1,540 (80.06%) | 1,212/1,540 (78.70%) | 23 / 44 |
+| Multi-hop | 177/282 | 168/282 | 7 / 16 |
+| Temporal | 265/321 | 259/321 | 2 / 8 |
+| Open-domain | 54/96 | 50/96 | 4 / 8 |
+| Single-hop | 737/841 | 735/841 | 10 / 12 |
+| Adversarial | 377/446 | 399/446 | 29 / 7 |
+
+On LoCoMo standard, adaptive led 1,203 to 1,195 on the first pass. Its 105 retries added nine net correct answers. Full routing added 38 after the first pass. On LongMemEval-S, adaptive trailed 439 to 442 initially and both gained eight. The final comparison changes both ranking and follow-up policy. The first pass is the cleaner ranking comparison. Both datasets are English.
+
+Each evidence pass fit in 8,192 UTF-8 bytes. Adaptive used 3,038 reader passes versus 3,812 routed, processing about 5.88M versus 7.33M evidence tokens (`o200k_base`, excluding prompts and scope checks). Full routing also used 2,486 precomputed plans and 232 scope checks. With cached Qwen3 embeddings and the same Luna Flex reader and judges, adaptive made 2,236 new Luna calls including grading. Incremental charges were $0.08870 across 20 LongMemEval-S batches and $0.14794 across 40 LoCoMo batches. The maximum was $0.010394 per batch. Full routing replayed at zero cost. A second cache-only adaptive replay reproduced all 2,486 answers and grades.
+
+See the [harness instructions](bench/README.md). Run `python bench/compare.py route adaptive` to compare saved results without replacing the paid reports.
+
+## Selective review using query embeddings
+
+The same experimental policy met all three thresholds in a full, cache-only replay. Ingestion uses the library's existing Table, message vectors and quantized chunks. It needs no generator. All excerpts, labels and any draft in a single pass fit in 8,192 UTF-8 bytes. Multiple passes may process more in total.
+
+The audited replay matched all 2,486 question IDs, questions, reference answers and categories to the source datasets, including all 500 LongMemEval-S question dates. The runner strips IDs, categories, citations and answers before reading, then grades after selecting the final answer. The original plans and evidence were rebuilt from cache. Every final answer and grade matched the previous replay. Routed reports now hash the actual first-pass packet, correcting 442 LongMemEval-S hashes. The shared 0.70 cutoff is calibrated for the current 512-dimensional Qwen3 setup. Revalidate it on independent examples when changing embedding models or query formatting.
+
+| Dataset | Library | Routed | Gained / lost |
+|---|---:|---:|---:|
+| LongMemEval-S | 431/500 (86.20%) | **450/500 (90.00%)** | 30 / 11 |
+| LoCoMo overall | 1,610/1,986 (81.07%) | **1,610/1,986 (81.07%)** | 78 / 78 |
+| LoCoMo standard | 1,207/1,540 (78.38%) | **1,233/1,540 (80.06%)** | 73 / 47 |
+| Multi-hop | 167/282 | 177/282 | 20 / 10 |
+| Temporal | 257/321 | 265/321 | 16 / 8 |
+| Open-domain | 49/96 | 54/96 | 10 / 5 |
+| Single-hop | 734/841 | 737/841 | 27 / 24 |
+| Adversarial | 403/446 | 377/446 | 5 / 31 |
+
+1. Start with the speaker-volume ranking described below and the structured reader.
+2. For an abstention, ask the higher-reasoning reader on the original packet. If that also abstains, retry with nearby same-speaker turns. Check scope only when the question mentions a speaker and the proposed reply names an additional speaker. On a failed check retain the first abstention.
+3. Otherwise consider two question-only searches. Review the draft against the interleaved ranking only when **both** Qwen3 query vectors have cosine similarity at least 0.70 to the original query and the resulting packet differs from the original.
+
+The first reader abstained on 53 LongMemEval-S and 507 LoCoMo questions. Of these, 45 and 223 reached the nearby-turn retry. The scope check ran on 0 and 232 proposals. The draft review ran on 223 and 275 questions. Query planning was precomputed for every question. The trial reused cached Luna Flex answers, Qwen3 vectors and the original judges. Incremental replay cost was zero. A cold deployment would incur query planning and additional reading costs.
+
+These results are in-sample. We selected the cutoff after inspecting paired outcomes. Replaying decisions with 0.65 gave the same counts, while 0.75 lost one LongMemEval-S answer. The standard gain exactly offset the adversarial loss. The speaker check compares Unicode tokens to speaker labels and does not resolve aliases or inflections. The English QA benchmarks cannot demonstrate multilingual accuracy.
+
+From the repository root, `python bench/verify_route.py` rebuilds search plans, query vectors and packets from the original histories and local caches. Then run `python bench/run.py all --trial route` to score the policy. The verifier needs the original frozen inputs, planned searches and alternate packets described below. It refuses paid calls.
+
+## Cache-first harness and PrecisionMemBench
+
+Run `python bench/run.py all` from the repository root. The [harness guide](bench/README.md) covers fixtures, cache-only runs, budgets and comparison reports.
+
+The [PrecisionMemBench external evaluator](https://github.com/tenurehq/precisionMemBench/tree/61a712a1754e7d27b6dee42da32a2c214b003ece) checks retrieved IDs and exclusions. The adapter enforces fixture scope and user isolation, handles pinned and open records, and applies supplied relation and mutation metadata. Each row below filters the same Memo ranking. The alias experiments use metadata that ordinary conversation messages may lack.
+
+| Policy | Single | Session | Total |
+|---|---:|---:|---:|
+| Recall to fixture limit | 11/77 | 0/12 | 11/89 |
+| **Bank.Lookup with supplied names** | **71/77** | **12/12** | **83/89** |
+| First result | 47/77 | 6/12 | 53/89 |
+| Adapter control, exact canonical name or alias | 71/77 | 12/12 | 83/89 |
+| Adapter control, exact plus one-edit matching | 77/77 | 12/12 | 89/89 |
+
+The suite checks the library Lookup result against 80%. Each view supplies a catalog of canonical names and aliases for all eligible records, independent of the query. The library applies exact token matching in Recall order. All six misses were single-turn cases. The adapter-only exact and fuzzy controls do not count toward the target. With the pinned upstream context builder and assertions, all relevant, pinned and open-question ID lists and grades agreed for all 89 cases.
+
+The live Recall replay had 78 failures from extra IDs and no missing required IDs at the fixture limit. Median warm recall was 508 microseconds. The answer route is never invoked in this retrieval evaluation.
+
+Four Qwen3 batches cost $0.00004547 for 4,547 input tokens. No Luna calls were needed. Median warm recall took 511 µs in one local run, excluding setup, embedding and adapter logic. The upstream assertion blocks matched all 356 local grades. The typo rule was added after examining exact-match misses, so this is an in-sample diagnostic. The result supports a precision filter for explicitly named records. Requiring name matches on ordinary conversations risks missing implicit evidence.
+
+## Speaker volume, split searches and reader checks at 8 KiB
+
+All QA runs used OpenAI Luna Flex with the existing judges and OpenRouter Qwen3 embeddings. Model calls during ingestion were embedding-only. Each retrieval or review packet was capped at 8,192 bytes, including a draft when supplied. Repeated passes increase total context. Experiments used the same evaluation questions during development. No benchmark labels were supplied to retrieval or reading.
+
+| Trial | LongMemEval-S / 500 | LoCoMo / 1,986 | Standard / 1,540 | Incremental USD |
+|---|---:|---:|---:|---:|
+| Live library | 431 | 1,610 | 1,207 | cached |
+| Selective retry | 439 | 1,597 | 1,206 | cached |
+| Speaker volume | 443 | unchanged from selective | unchanged from selective | 0.07088 |
+| Split retrieval | 439 | coverage only | coverage only | 0.05905 |
+| Higher reasoning and revised instructions | 441 | 1,567 | 1,216 | 0.45648 |
+| Draft check on split retrieval | 443 | 1,613 | 1,222 | 0.15813 |
+| Nearby same-speaker turns on retry | 447 | 1,571 | 1,223 | 0.09225 |
+| Stricter attribution on retry | 445 | 1,611 | 1,211 | 0.10496 |
+| Two-reader arbitration | 425 | 1,570 | 1,204 | 0.32177 |
+| Embedding-routed enumeration | 444 | 1,616 | 1,212 | 0.38897 |
+| Scope check on proposed retry | 448 | 1,604 | 1,221 | 0.01660 |
+| Cascade on abstention | 449 | 1,574 | 1,229 | cached |
+
+Costs count each new call once, with shared planning and embedding spend of $0.12276 additional. The full QA experiments accounted for $1.791824, including failed request reservations. The largest batch was $0.015095. Exact cache replay matched all 19,888 grades across eight full paired trials. One repeated LoCoMo question had different wording on the higher-reasoning replay without a grade change.
+
+* Speaker volume retains three anchors. For a speaker averaging over 512 bytes among the top 64 hits it multiplies subsequent rank positions by five before packing. All marked turns survived in full on 414/470 answerable LongMemEval-S questions versus 386 for production. LoCoMo packets were byte-identical to the original on all questions.
+* Split retrieval uses Luna to propose up to two searches from the question alone. It interleaves three original hits with one per additional search using the same Table and chunk ranking. Splitting alone kept full coverage at 386. With the volume rule on expanded queries it reached 409. LoCoMo complete verbatim coverage fell from 1,213 to 1,204 among 1,533 questions with resolvable citation IDs in this audit. Direct replacement was dropped there. The draft check uses complementary records to review a supported first answer and falls back to evidence preservation on abstention.
+* Nearby-turn retries promote turns from the same speaker within six positions of the three leading hits in the same stream. An inference-friendly reader helped standard questions and hurt adversarial ones. The scope check asks whether an alternative addresses the requested person and event. Arbitration of two readings changed too many correct answers. Routing by nearest multilingual question example over-triggered enumeration, including on time questions.
+* A cached cascade retained the speaker-volume answer unless it abstained, tried the higher-reasoning answer on original evidence, then used the nearby-turn retry on a second abstention. It reached 449/500 on LongMemEval-S and 1,229/1,540 on LoCoMo standard. It answered only 345/446 adversarial questions correctly, bringing overall LoCoMo to 79.25%. Reproduce with `python bench/run.py all --trial cascade`. No single configuration met all targets.
+
+For existing frozen fixtures use `python bench/run.py all --trial selective --trial anchor --trial match --trial check`. The branches are isolated under `cmd/locomo`. To rebuild extra packets, run `python cmd/locomo/probes/facets.py DATASET --volume --queries` or `--anchor`, then use the overlay commands below with `fusion.json` in place of `preserve.json` for the selected dataset. Repeat the Python command with `--collect`. Split packets require `python cmd/locomo/probes/retry_batches.py facets` first and omit the volume and anchor flags. The legacy batch driver permits paid calls. Use the cache-first harness for regular evaluation.
+
+## Evidence-preserving retrieval versus selective retry
+
+The benchmark reused the same first answers, abstention flags, retry instructions and judge. On abstention, OpenAI GPT-6 Luna Flex selects record numbers from the numbered first packet and supplies search terms in the records' language. The runner keeps those excerpts verbatim, then fills space with unseen turns from the top 128 using existing rank and keyword fusion. Remaining space can reuse other seen turns. It renders dates and speakers chronologically. No extra embeddings or ingestion changes were needed. Qwen3 8B 512d embeddings from OpenRouter were cached.
+
+Each pass has an 8,192-byte evidence limit including headers and record numbers. Numbering can displace lower-ranked turns from the selector. A flagged question now uses three passes (up to 24 KiB total) versus two for selective retry. Routing uses structured fields without English keyword rules. Both benchmarks are English.
+
+| Dataset | Selective retry | Preserve | Gained / lost | Retries | New Luna calls incl. grading | Accounted | Highest batch |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| LongMemEval-S | 439/500 (87.80%) | 442/500 (88.40%) | 7 / 4 | 61 | 140 | $0.02147 | $0.00258 |
+| LoCoMo | 1,597/1,986 (80.41%) | 1,607/1,986 (80.92%) | 25 / 15 | 507 | 1,100 | $0.18116 | $0.01645 |
+| LoCoMo standard subset | 1,206/1,540 (78.31%) | 1,216/1,540 (78.96%) | 15 / 5 | 111 | included | included | included |
+
+| Subset | Questions | Selective correct | Preserve correct | Gained / lost |
+|---|---:|---:|---:|---:|
+| LongMemEval-S multi-session | 133 | 107 | 107 | 0 / 0 |
+| Temporal | 133 | 116 | 118 | 3 / 1 |
+| User | 70 | 66 | 66 | 2 / 2 |
+| Assistant | 56 | 53 | 53 | 1 / 1 |
+| Preferences | 30 | 26 | 26 | 0 / 0 |
+| Updates | 78 | 71 | 72 | 1 / 0 |
+| LoCoMo multi-hop | 282 | 166 | 170 | 4 / 0 |
+| Temporal | 321 | 260 | 263 | 3 / 0 |
+| Open-domain | 96 | 56 | 51 | 0 / 5 |
+| Single-hop | 841 | 724 | 732 | 8 / 0 |
+| Adversarial | 446 | 391 | 391 | 10 / 10 |
+
+All 2,486 original packets matched byte for byte. All 1,988 selected excerpts survived repacking. This measures preservation of selected text, not gold evidence recall. The zero-budget replay matched every grade. Duplicate LoCoMo questions conv-48/25 and conv-48/90 shared a retry packet and produced different wording. Replay reused the latter answer for both. The original scores were retained.
+
+Keep this in the runner. Production scored 431/500 and 1,610/1,986. The selector costs an extra call per retry and still trails production on LoCoMo. Even perfect retries would leave 38 and 278 unflagged errors respectively, capping LoCoMo at 86.00%. Of those 278, 102 were multi-hop. First-pass improvements must reach questions where the reader already gave an answer.
+
+To reproduce from the selective retry fixtures and model cache, run in PowerShell with tiktoken available.
+
+```powershell
+python cmd/locomo/probes/retry_preserve.py
+go build -overlay=.locomo/retry/preserve.json -o .locomo/retry/preserve.exe ./cmd/locomo
+$env:ASSOC_CENTERS="redundancy"
+.locomo/retry/preserve.exe -mode focused -kib 8 -read -openai -qwen -n 0 -focus-trial assoc-build -trial-batch 0 -budget 0
+.locomo/retry/preserve.exe -dataset longmemeval -read -openai -kib 8 -trial-batch 0 -budget 0
+python cmd/locomo/probes/retry_preserve.py --collect
+go build -o .locomo/retry/variants.exe ./cmd/locomo
+python cmd/locomo/probes/retry_batches.py preserve
+python cmd/locomo/probes/retry_compare.py --preserve
+```
+
+## Selective retry variants at 8 KiB
+
+The controls are the prior structured retry runs (439/500 LongMemEval-S and 1,597/1,986 LoCoMo). Production without a retry scored 431 and 1,610 respectively. All runs used OpenAI Luna Flex for reading and grading and cached Qwen3 embeddings. Each reader pass received at most 8,192 bytes. A retry can process 16 KiB in total. The two English benchmarks exercise language-independent routing, with a separate Korean routing fixture. Multilingual accuracy remains unmeasured.
+
+* **Completeness** changes the first prompt to classify support as complete, partial or unsupported. Only partial triggers a second pass.
+* **Complementary evidence** keeps the first three ranked hits, then moves previously selected turns behind unseen ones. It retains the control retry prompt, including the LoCoMo inference instruction. All original packets matched the control byte for byte and all alternate packets changed.
+* **Aggregation** changes only the retry prompt to enumerate distinct events, match owners and dates, check operands and calculate totals.
+* **Combined** uses all three. The first answer is always replaced when a retry occurs. Reference answers and benchmark categories are used only for evaluation.
+
+“Fixed / broke” compares the final answer with that variant's first pass. “Gained / lost” compares with the prior retry control. Costs include failed request reservations and reflect cache reuse.
+
+| Dataset | Trial | First correct | Retries | Fixed / broke | Final correct | Gained / lost | Calls | Accounted | Peak batch |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| LongMemEval-S | Completeness | 425 | 100 | 21 / 10 | 436 (87.20%) | 17 / 20 | 783 | $0.089395 | $0.005899 |
+| LongMemEval-S | Complementary evidence | 430 | 61 | 3 / 0 | 433 (86.60%) | 2 / 8 | 73 | $0.009423 | $0.001193 |
+| LongMemEval-S | Aggregation | 430 | 61 | 8 / 0 | 438 (87.60%) | 3 / 4 | 83 | $0.099901 | $0.012281 |
+| LongMemEval-S | Combined | 425 | 100 | 11 / 24 | 412 (82.40%) | 15 / 42 | 168 | $0.020432 | $0.002836 |
+| LoCoMo | Completeness | 1590 | 230 | 25 / 16 | 1599 (80.51%) | 54 / 52 | 3047 | $0.531055 | $0.024065 |
+| LoCoMo | Complementary evidence | 1597 | 507 | 24 / 17 | 1604 (80.77%) | 29 / 22 | 568 | $0.160307 | $0.018206 |
+| LoCoMo | Aggregation | 1597 | 507 | 10 / 6 | 1601 (80.61%) | 15 / 11 | 556 | $0.344271 | $0.020394 |
+| LoCoMo | Combined | 1590 | 230 | 25 / 40 | 1575 (79.31%) | 66 / 88 | 336 | $0.135309 | $0.016441 |
+
+| Correct by category | Questions | Production | Prior retry | Completeness | Complement | Aggregation | Combined |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Multi-session | 133 | 103 | 107 | 106 | 107 | 107 | 98 |
+| Temporal | 133 | 112 | 116 | 116 | 112 | 115 | 108 |
+| User | 70 | 65 | 66 | 65 | 64 | 65 | 64 |
+| Assistant | 56 | 54 | 53 | 53 | 52 | 53 | 53 |
+| Preferences | 30 | 25 | 26 | 22 | 26 | 26 | 20 |
+| Updates | 78 | 72 | 71 | 74 | 72 | 72 | 69 |
+| LoCoMo standard | 1540 | 1207 | 1206 | 1193 | 1217 | 1202 | 1164 |
+| Multi-hop | 282 | 167 | 166 | 165 | 169 | 166 | 152 |
+| Temporal | 321 | 257 | 260 | 256 | 264 | 260 | 244 |
+| Open-domain | 96 | 49 | 56 | 48 | 51 | 49 | 47 |
+| Single-hop | 841 | 734 | 724 | 724 | 733 | 727 | 721 |
+| Adversarial | 446 | 403 | 391 | 406 | 387 | 399 | 411 |
+
+On LongMemEval-S the 100 partial cases had all marked turns in full in 58 first packets and 31 complementary packets. The replacement omitted a previously intact marked turn in 16 of the 24 regressions. Even perfect hindsight selection between the completeness first answer and its two tested retry answers would reach only 449/500. The next experiment should retain the specific supporting turns for the provisional answer and spend remaining bytes on missing evidence.
+
+All 240 batches completed. Rate-limited requests were retried at lower concurrency, with the original reservations retained. The runner accounted for $1.3901 including those reservations. Estimated successful usage was $0.7179. Each of the 9,944 grades matched on zero-budget replay. A duplicate LoCoMo prompt replayed with a differently worded abstention and the same verdict. The original scored runs were kept.
+
+LoCoMo standard accuracy peaked at 1,217/1,540 (79.03%) with complementary evidence. Its ten extra correct standard answers over production came with 16 fewer correct adversarial answers. Even choosing the best final answer among the four new variants with access to the references gives only 1,680/1,986 (84.59%). This diagnostic rules out reaching 90% by switching among these outputs alone.
+
+To reproduce, freeze the structured control inputs described below. Run `python cmd/locomo/probes/retry_complement.py`, then build `./cmd/locomo` with `-overlay=.locomo/retry/complement.json`. Run the overlay at zero budget with the LongMemEval-S batch 0 flags and the LoCoMo assoc-build flags with ASSOC_CENTERS set to redundancy. Run the Python script again with `--collect`. Build the regular runner as `.locomo/retry/variants.exe` and run `python cmd/locomo/probes/retry_batches.py completeness complement aggregate combined`. Resume with the same command. Each batch subtracts previous reservations from its $0.095 limit. Run `python cmd/locomo/probes/retry_compare.py` to verify alignment and compute the paired scores.
+
+## Structured selective retry at 8 KiB
+
+The experimental reader returns an explicit JSON `abstain` boolean. Only that flag triggers a second read. No answer-text comparisons, category labels or reference answers inform routing. The original English benchmark prompts and judges stay in place with the added first-pass field. These are English benchmarks. A Korean fixture tests routing independently of the answer language.
+
+| Dataset | Production | Structured first pass | After retry | Retried | Retry wins / losses | Final wins / losses vs production |
+|---|---:|---:|---:|---:|---:|---:|
+| LongMemEval-S | 431/500 | 430 | 439 (87.8%) | 61 | 11 / 2 | 20 / 12 |
+| LoCoMo | 1,610/1,986 | 1,597 | 1,597 (80.41%) | 507 | 13 / 13 | 54 / 67 |
+| LoCoMo standard | 1,207/1,540 | 1,195 | 1,206 (78.31%) | 111 | 12 / 1 | 48 / 49 |
+| LoCoMo adversarial | 403/446 | 402 | 391 (87.67%) | 396 | 1 / 12 | 6 / 18 |
+
+The retry uses the existing reader on a packet that defers long messages by 32 ranks. If the packet is identical, the experimental fallback uses the existing inference prompt on that same evidence. Deferral changed 60 of 61 retried LongMemEval-S packets. The unchanged case had no scoring change. No raw LoCoMo message exceeds 512 bytes, so deferral alone makes no changes there. All LoCoMo retries measure the inference fallback. Avoid deploying that fallback globally.
+
+| LongMemEval-S | Control | First | Final | Retried |
+|---|---:|---:|---:|---:|
+| User | 65 | 64 | 66 | 12 |
+| Multi-session | 103 | 105 | 107 | 17 |
+| Preferences | 25 | 26 | 26 | 1 |
+| Temporal | 112 | 111 | 116 | 22 |
+| Updates | 72 | 72 | 71 | 6 |
+| Assistant | 54 | 52 | 53 | 3 |
+
+| LoCoMo | Control | First | Final | Retried |
+|---|---:|---:|---:|---:|
+| Multi-hop | 167 | 165 | 166 | 15 |
+| Temporal | 257 | 260 | 260 | 22 |
+| Open-domain | 49 | 47 | 56 | 21 |
+| Single-hop | 734 | 723 | 724 | 53 |
+
+Each pass is capped at 8,192 bytes, so a retry can process up to 16 KiB in total. The mean evidence tokens per question including retries rose from 1,742 to 1,956 and from 1,972 to 2,476 respectively. The runner used frozen packets from the cached Qwen3 rankings, with no new embedding requests. OpenAI Luna Flex read and judged answers. The 20 LongMemEval-S batches took 782 uncached calls ($0.081646 total, $0.005199 maximum per batch). The 40 LoCoMo batches took 2,952 ($0.352311 total, $0.011251 maximum). These figures include grading and reflect cache reuse. They do not estimate uncached production costs. Two complete zero-budget replays matched the saved scores and answers. An earlier LoCoMo replay failed its comparison before the results stabilized. The exact initial difference was not retained. The dataset contains 12 duplicate question-and-packet occurrences.
+
+LongMemEval-S needs 11 more correct for 90%. Among the 61 remaining errors, 38 never triggered a retry. Of those 38, 21 were multi-session. Forcing the deferred answer for every unflagged question would gain 17 and lose 23. The next experiment should target incomplete lists and missing operands using a structured completeness flag and an alternate packet that prioritizes unseen evidence. On LoCoMo, even perfect correction of every triggered question leaves 278 unflagged errors and caps this gate at 1,708/1,986 (86.0%). Standard questions alone have 236 unflagged errors. Improvements must also reach the first pass.
+
+To reproduce from the saved baseline and alternate packets, run `python cmd/locomo/probes/retry_inputs.py` then build `./cmd/locomo`. Use `-focus-trial structured-retry -dataset longmemeval -openai -read -kib 8 -trial-batch N -budget 0.095` for batches 1–20, and `-dataset locomo` for batches 1–40. Save accounting logs in `.locomo/retry/<dataset>-<N>_0.log`. For retries subtract earlier reservations from the same batch cap. Use zero budget for cache replay and `python cmd/locomo/probes/retry_results.py` for the paired analysis.
+
+## LongMemEval-S follow-up at 8 KiB
+
+Keep the 431/500 production configuration. The experiments used the same 500 questions, Qwen3 embeddings, OpenAI Luna Flex reader and Luna judge. Each packet contained at most 8,192 UTF-8 bytes including dates and speaker labels. Ingestion stayed embedding-only.
+
+| Configuration | Correct | Accuracy | Gains | Losses | Mean evidence tokens | Uncached calls | Cost | Peak batch |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Adopted control | 431 | 86.2% | — | — | 1,742 | 0 | $0 | $0 |
+| Defer long messages | 433 | 86.6% | 25 | 23 | 1,748 | 787 | $0.08101 | $0.00540 |
+| Revised reader | 428 | 85.6% | 12 | 15 | 1,742 | 776 | $0.08609 | $0.00564 |
+| Both | 433 | 86.6% | 21 | 19 | 1,748 | 755 | $0.08694 | $0.00584 |
+
+| Correct by type | Control | Defer | Reader | Both |
+|---|---:|---:|---:|---:|
+| Multi-session / 133 | 103 | 105 | 101 | 105 |
+| Temporal / 133 | 112 | 115 | 111 | 119 |
+| User / 70 | 65 | 65 | 66 | 64 |
+| Assistant / 56 | 54 | 54 | 53 | 55 |
+| Preference / 30 | 25 | 21 | 23 | 19 |
+| Update / 78 | 72 | 73 | 74 | 71 |
+
+Deferral adds 32 to the sort position of messages longer than 512 bytes after the first three hits, preserving ties in original order. The normal packing policy runs on the reordered list. This changed 499 packets. The alternate prompt asks the reader to reconcile evidence, deduplicate events, calculate totals and distinguish incidental uncertainty from missing facts. Combining the two gained seven temporal answers on net but lost six preference answers on net. Neither two-answer lead justifies a production switch.
+
+Retrospectively replacing only the 59 control answers beginning with “Not enough information” with the deferred run's answers yields 439/500 (87.8%). Eight answers improve and none regress. This selection was evaluated on the same data, uses an English prefix and would require a second reader call for 11.8% of questions. Each pass uses its own 8 KiB packet. This is a diagnostic for a possible retry, outside the single-pass comparison.
+
+To reproduce, use the LongMemEval-S overlay procedure below with `long_packing.py --ranks` and a zero-budget batch 0 to export the ranking. Use the production control replay as `.locomo/assoc/adopted-00.jsonl` and the length packets described below. Run `long_shift.py` to check all control packets and freeze the variants. Run `long_score.py` with each of `shift`, `inference` and `joint` and build the corresponding overlay. Score batches 1–20 with a $0.095 cap each and save combined output under `.locomo/assoc/<variant>-<batch>.log`. Use `long_results.py` to check the paired scores. All four sets of 500 answers and grades reproduced from SQLite at zero budget.
+
+### Benchmark response cache
+
+The Go runner shares `.locomo/responses.sqlite` across providers' response keys and concurrent batches. It still reads older loose files on a miss. Embedding vectors, fixtures and scored packets stay separate. For a legacy cache, run `python cmd/locomo/probes/import_cache.py` from the repository root and verify a zero-budget replay. With writers stopped, the optional `--prune` pass removes only matching loose response files after checking SQLite integrity and comparing bytes. Rebuild old binaries before replaying from SQLite.
+
 ## Role-independent packing at 8 KiB
 
 Memo now keeps the first three ranked hits eligible for verbatim inclusion. Starting with hit four, text longer than one-sixteenth of the original budget uses its best matching chunk. The existing named-speaker window, chronological rendering and final byte limit still apply. The 512-byte threshold at 8 KiB is a selection rule. A chunk may be longer. No speaker labels are reserved.
@@ -26,6 +333,559 @@ The adopted rule gained 45 answers and lost 15 against the original. Against the
 Mean LongMemEval-S evidence fell from 1,746 to 1,742 tokens, with a peak of 8,192 bytes. The production replay matched all 500 frozen evidence packets, answers and grades, with 13.14 ms median and 21.58 ms p95 cached retrieval. The LoCoMo replay matched all control packets and used the cached reader and judge. The three generalizations together required 258 new direct OpenAI Luna Flex calls costing $0.026276, with a maximum of $0.001606 in any batch of 25. OpenRouter Qwen3 embeddings were fully cached. These are incremental costs, dependent on run order and existing caches.
 
 The control used Memo at commit `3b2208f`. Both benchmarks used the same Luna Flex reader and judge, Qwen3 embeddings, and 8,192-byte evidence limit across variants. The LongMemEval-S scores use a Luna judge and may differ from published evaluations with other judges.
+
+For the general comparisons use the offline packing procedure below with `long_packing.py --general`. Pass `volume`, `length` or `average` as the argument to `long_coverage.py`, `long_score.py` and `long_compare.py`. Use the corresponding variant name in place of `top3` in the overlay and batch log paths. The original control follows.
+
+## LongMemEval-S at 8 KiB
+
+Memo answered **401/500 correctly (80.2%)** on the [cleaned LongMemEval-S dataset](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned). Luna Flex read the evidence and graded each answer in a separate request. The judge used [LongMemEval's category-specific criteria](https://github.com/xiaowu0162/LongMemEval/blob/main/src/evaluation/evaluate_qa.py) adapted to JSON. This is a Luna-judged result. Published systems use different readers, judges and context budgets.
+
+| Question type | Memo correct | Memo | [Zep](https://arxiv.org/html/2501.13956v1#S4.SS3) | [Supermemory](https://supermemory.ai/research/runs/longmemeval/) | [Mem0 v3 top 50](https://github.com/mem0ai/memory-benchmarks#results) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single-session user | 65/70 | 92.9% | 92.9% | 94.3% | 98.6% |
+| Single-session assistant | 55/56 | 98.2% | 80.4% | 98.2% | 98.2% |
+| Single-session preference | 22/30 | 73.3% | 56.7% | 100.0% | 93.3% |
+| Multi-session | 87/133 | 65.4% | 57.9% | 88.7% | 93.2% |
+| Temporal reasoning | 99/133 | 74.4% | 62.4% | 95.5% | 94.0% |
+| Knowledge update | 73/78 | 93.6% | 83.3% | 94.9% | 93.6% |
+| Overall | 401/500 | 80.2% | 71.2% | 94.0% | 94.8% |
+
+The 30 unanswerable questions are included in the categories above. Memo scored 27/30 on them. [Hindsight](https://benchmarks.hindsight.ai/benchmarks) reports 94.6% and its hybrid search baseline scores 74.0%, both using Gemini 3.1 Pro with a Gemini 2.5 Flash-Lite judge. Zep used GPT-4o with about 1,600 context tokens. Supermemory used Claude Sonnet 5.5 with 5,012 tokens on average and reports tuning on 31 questions.
+
+### Method and diagnostics
+
+Each question gets a fresh bank. The harness records user and assistant turns in chronological sessions, skips 12 blank turns, and calls the public `Bank.Answer` with the original question. Only the reader receives the question date. The judge sees the question, reference and answer. Dataset session IDs and answer annotations are excluded from ingestion and retrieval. Identical sentence and query inputs share cached Qwen3 Embedding 8B vectors. The harness requests 512 dimensions directly, the width used by Memo, instead of fetching 4,096 and truncating locally as in the LoCoMo run.
+
+Evidence averaged 8,187.1 bytes and 1,746 tokens (o200k_base). The largest packet was 8,192 bytes, including date and role labels. The cap excludes instructions, question and reply. Median local retrieval took 11.61 ms and p95 took 18.48 ms with cached embeddings under concurrent load. These measurements exclude ingestion, network inference and generation.
+
+Multi-session and temporal questions accounted for 80 of 99 mistakes. Among 470 answerable questions, 422 packets included text matching every labeled session by date, role and unambiguous normalized excerpt. This is an estimate because the packets omit session IDs. A session match can miss the fact itself. For example, on `gpt4_d84a3211` Memo returned the $40 bike lights purchase but missed the $25 chain and $120 helmet prices needed to reach $185.
+
+When every marked answer turn appeared verbatim in full, Memo scored 340/367 (92.6%). It scored 34/103 (33.0%) on the other answerable questions. This diagnostic also reflects question difficulty. A shorter excerpt may still contain the answer.
+
+Estimated API usage was $0.5051. OpenRouter reported $0.4220 for 42,204,399 embedding tokens in 12,136 batches. The harness estimated $0.0830 for 500 Luna Flex answers and 500 Luna Flex judgments using its configured rates. The total includes a $0.000009 embedding format check and is not an invoice.
+
+### Reproduce
+
+Run from the repository root with Go, Python and tiktoken. The harness reads OPENROUTER and OPENAI from the environment or `.env`. Each invocation has a separate USD cap. Cached requests count as zero. The dataset SHA-256 is `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`.
+
+```powershell
+New-Item -ItemType Directory -Force .locomo | Out-Null
+curl.exe -fLsS https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json -o .locomo/lme.json
+go build -o .locomo/long.exe ./cmd/locomo
+foreach ($i in 1..25) {
+    .locomo/long.exe -dataset longmemeval -prepare -kib 8 -trial-batch $i -budget .095
+    if ($LASTEXITCODE) { throw "Embedding batch $i failed" }
+}
+foreach ($i in 1..20) {
+    .locomo/long.exe -dataset longmemeval -read -openai -kib 8 -trial-batch $i -budget .05
+    if ($LASTEXITCODE) { throw "Answer batch $i failed" }
+}
+python cmd/locomo/longmem.py
+```
+
+The report checks all 500 IDs in order, verifies evidence sizes and summarizes the 20 JSONL files. Use `-read -openai -trial-batch 0 -budget 0` with the same dataset and 8 KiB flags to replay all histories from cache into `.locomo/long-00.jsonl`.
+
+## Vetted synthetic compression and dialogue packing at 8 KiB
+
+Keep the production reader and packer unchanged. On all 1,986 LoCoMo questions the frozen multilingual prototypes improved cited-turn coverage while losing 13 correct answers. The largest accuracy drop was on single-hop questions.
+
+| Method | Overall | Standard | Multi-hop | Temporal | Open | Single | Adversarial | Cited-turn recall | Complete / 1,531 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Control | 81.07 | 78.38 | 59.22 | 80.06 | 51.04 | 87.28 | 90.36 | 93.05 | 1,360 |
+| Decisions compression | 81.37 | 78.57 | 63.12 | 79.44 | 48.96 | 86.80 | 91.03 | 93.32 | 1,361 |
+| Frozen synthetic | 80.41 | 77.53 | 58.87 | 80.69 | 51.04 | 85.61 | 90.36 | 93.45 | 1,371 |
+| Balanced synthetic | — | — | — | — | — | — | — | 93.37 | 1,366 |
+
+The frozen pair scored 1,597 overall and 1,194 of 1,540 standard. It gained 49 and lost 62 against control (42 and 55 standard), and gained 53 and lost 72 against Decisions. The standard accuracy difference against control had a paired 95% interval of −2.04 to +0.39 percentage points. Mean evidence was 1,973 tokens, peak 8,192 bytes. Median retrieval was 3.0 ms and p95 was 4.54 ms. Ten reader and judge batches used 2,480 direct OpenAI Luna calls and cached Qwen3 embeddings, costing $0.306930 total with a maximum of $0.032428 per batch. Batch zero replay used no calls. Use probe-synthetic with the same reader settings as probe-guarded.
+
+### Diversity audit
+
+The original set had 244 very short filler examples and zero very short useful ones. Length counts letters and digits after Unicode NFKC and case folding. A second generation pass targeted amounts, dates, identifiers, corrections, exceptions, commitments, software errors, personal events and longer social filler. Decisions accepted 686 of 1,194 new examples using the original confidence thresholds. This separate preparation batch cost $0.045643 including 22 Qwen3 batches.
+
+Run assoc-diverse to prepare the second pool and python cmd/locomo/probes/diverse.py to combine both pools. Exclude normalized exact LoCoMo matches, normalized duplicates and vector near duplicates at cosine ≥ 0.97. Within each language and class, select diverse examples by maximizing distance from the closest already selected item, reserving up to half the slots for the second pool. The smallest group sets the quota of 79 per class in each of ten languages. The resulting 1,580 examples include 130 useful replies of at most eight letters or digits, with 8–25 in every language. Script lengths differ and model confidence alone cannot certify labels or multilingual generalization. The two 512d means still occupy 4,096 bytes. Artifacts are under .locomo/assoc in training-v2.csv, diverse-512.json and keep-filler-v2.f32.
+
+Replay with ASSOC_CENTERS=diverse and the coverage overlay. Seven questions gained complete cited-turn coverage and one lost it. Multi-hop complete coverage was 195/279 against 192 control. Only turn IDs are measured here. An excerpt can retain an ID and omit the answer. No reader calls were made for this variant.
+
+### LongMemEval-S offline packing
+
+All 500 control packets matched the saved evidence byte for byte. The table counts questions where **every annotated turn appeared in full** among 470 answerable questions. There were no reader or grading calls. The ranker, stored messages and 8,192-byte limit stayed fixed.
+
+| Packing rule | All / 470 | Multi-session and temporal / 248 | Assistant / 56 |
+|---|---:|---:|---:|
+| Control | 367 | 155 | 54 |
+| Try excerpt when full turn cannot fit | 345 | 140 | 54 |
+| Excerpt all assistant messages | 353 | 188 | 6 |
+| Both | 353 | 188 | 6 |
+| Excerpt assistant messages after rank 1 | 381 | 188 | 34 |
+| After rank 3 | 392 | 183 | 49 |
+| After rank 5 | 377 | 167 | 53 |
+| After rank 8 | 354 | 147 | 53 |
+
+The strongest candidate protects the first three ranked hits and uses the existing excerpt for later assistant turns. It gained 32 complete packets and lost seven overall. Multi-session rose from 72 to 85 and temporal from 83 to 98. Of 78 answerable failures in these categories, 20 gained complete evidence and none lost it. The two abstention failures have no required evidence. Five assistant questions lost full coverage, although all 56 retained the annotated IDs. These exploratory results need paired answer scoring before adoption.
+
+Run python cmd/locomo/probes/long_packing.py, build ./cmd/locomo with -overlay=.locomo/assoc/longpack.json and run with -dataset longmemeval -read -openai -kib 8 -trial-batch 0 -budget 0. Run python cmd/locomo/probes/long_coverage.py to verify and compare packets.
+
+
+### LongMemEval-S answer scoring at 8 KiB
+
+Keeping the first three ranked hits under the existing packing policy and excerpting later assistant replies raised accuracy by 5.2 percentage points. All other turns followed the original policy. The change applies to the literal assistant role in these histories. This was an exploratory experiment on the same data used to select the cutoff.
+
+| Question type | Questions | Control correct | After rank 3 | Gains | Losses |
+|---|---:|---:|---:|---:|---:|
+| All | 500 | 401 | 427 | 42 | 16 |
+| Multi-session | 133 | 87 | 99 | 18 | 6 |
+| Temporal | 133 | 99 | 112 | 18 | 5 |
+| Single-session user | 70 | 65 | 65 | 0 | 0 |
+| Single-session assistant | 56 | 55 | 54 | 0 | 1 |
+| Single-session preference | 30 | 22 | 25 | 5 | 2 |
+| Knowledge update | 78 | 73 | 72 | 1 | 2 |
+
+The categories include 30 abstention cases, with 27 correct in both runs. Among 248 answerable multi-session and temporal questions, accuracy rose from 170 to 195 correct. Of the 20 previously missed questions in this subset that gained all marked turns in full, 15 became correct. Across all categories, seven lost complete evidence and two of those answers regressed.
+
+499 packets changed. Mean o200k_base evidence fell from 1,746 to 1,740 tokens with a peak of 8,192 bytes. Frozen packet replay skips retrieval, so its timings do not measure retrieval latency. Both runs replayed at zero budget with identical per-question evidence, answers and grades to their saved results.
+
+The first attempt sent structured responses including notes to the judge for 11 batches. Those grades were discarded. The corrected run used Bank.Answer to extract the answer and reused cached responses. Including both attempts, the runner recorded 1,099 direct OpenAI Luna calls and $0.085357 across 20 batches of 25 questions, at most $0.006040 per batch. Cached Qwen3 embeddings required no new calls.
+
+After the offline packing replay, run long_coverage.py and long_score.py from cmd/locomo/probes using the repository root as working directory. Build ./cmd/locomo with -overlay=.locomo/assoc/top3-overlay.json and use the same LongMemEval flags with batches 1 through 20 and a cap below $0.10 each. Replay batch 0 at zero budget. Run long_compare.py with tiktoken and the batch logs in .locomo/assoc/top3-N_score.log to audit scores and costs.
+
+## Conservative prototype compression at 8 KiB
+
+Both variants retain all 5,882 original messages and keep the existing full-message window, message ranking, Table and speaker handling. They use the same nine cached Qwen3 category prototypes as the unrestricted prototype experiment. No Decisions calls, generated facts, category boosts or graph links enter these two variants.
+
+- **Conservative** trims a sentence only when its cosine with the filler prototype beats every other prototype by at least 0.05. If this would empty an excerpt, the original excerpt is preserved. The cutoff is a margin, not a calibrated probability.
+- **Query-aware** adds a third requirement. The sentence must score strictly below the median query cosine of all sentences in the first 64 ranked messages. Ties and higher scores are protected. This rule was fixed before scoring. It uses cached 512-dimensional sentence and query vectors. Production stores pooled Q4 chunks and a VECTOR8 message vector, so deploying this version would require sentence vector access beyond the current Table alone.
+
+### Full English LoCoMo results
+
+| Method | Correct | Overall % | Standard % | Multi-hop % | Temporal % | Open-domain % | Single-hop % | Adversarial % |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Baseline | 1610 | 81.07 | 78.38 | 59.22 | 80.06 | 51.04 | 87.28 | 90.36 |
+| Decisions | 1616 | 81.37 | 78.57 | 63.12 | 79.44 | 48.96 | 86.80 | 91.03 |
+| Conservative | 1595 | 80.31 | 77.92 | 60.28 | 79.44 | 53.12 | 86.09 | 88.57 |
+| Query-aware | 1597 | 80.41 | 77.60 | 59.22 | 80.06 | 47.92 | 86.21 | 90.13 |
+
+The same Luna Flex reader and judge evaluated 1,986 questions including 1,540 standard and 446 adversarial. Every packet fit within 8,192 UTF-8 bytes. A zero-budget replay checked the question index, evidence and category against all stored verdicts. Paired changes below are gains / losses. Confidence intervals are 95% bootstrap ranges for the change in standard accuracy in percentage points, resampling the ten histories together 10,000 times.
+
+| Variant | Reference | Overall | Standard | Multi-hop | Standard change interval |
+| --- | --- | --- | --- | --- | --- |
+| Conservative | Baseline | 45 / 60 | 40 / 47 | 14 / 11 | -1.49 to 0.68 |
+| Query-aware | Baseline | 36 / 49 | 33 / 45 | 10 / 10 | -1.68 to 0.06 |
+| Conservative | Decisions | 41 / 62 | 37 / 47 | 7 / 15 | -1.81 to 0.66 |
+| Query-aware | Decisions | 46 / 65 | 39 / 54 | 9 / 20 | -1.75 to -0.19 |
+| Query-aware | Conservative | 44 / 42 | 31 / 36 | 6 / 9 | -1.44 to 0.56 |
+
+### Evidence retention
+
+| Method | Source recall % | All cited / 1,531 | Multi-hop recall % | All cited / 279 | Mean tokens |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 93.05 | 1,360 | 85.48 | 192 | 1,971.58 |
+| Decisions | 93.32 | 1,361 | 85.79 | 190 | 1,956.30 |
+| Conservative | 93.45 | 1,367 | 86.55 | 196 | 1,972.04 |
+| Query-aware | 93.40 | 1,367 | 86.15 | 195 | 1,972.11 |
+
+Recall averages the fraction of reference turn IDs in the packet for each standard question with usable annotations. Nine questions lack usable citations. Relative to baseline each safeguard lost an included cited ID on just one question, while Decisions lost one or more on 32. Compared with the baseline, 59 questions under conservative trimming and 41 under query-aware trimming had changed wording inside a retained cited turn, after whitespace normalization. A change can remove either trivial text or necessary detail. On conv-47 question index 40, the query-aware test preserved the frisbee-catching detail that conservative trimming removed.
+
+The two safeguards preserved more cited IDs than the controls. Neither beat either control on overall or standard answer accuracy. The query-aware rule kept the frisbee detail, but the judge still rejected all four answers on that question. The production default remains unchanged.
+
+The two runs used direct OpenAI for 4,881 new Luna calls at an estimated $0.606235 across 20 batches. Conservative used 2,526 calls ($0.313712) and query-aware used 2,355 ($0.292523). The largest batch accounted for $0.032701. Identical prompts reused cached answers and grades. No new embedding charges.
+
+### Reproduction
+
+With the existing Qwen3 cache and control packets, use the association and coverage overlays from the classification experiment. Set `$env:ASSOC_PROTOTYPE_ONLY = '1'` for both offline `assoc-build` runs, then clear it. Use `probe-guarded` and `probe-aware` with the same 8 KiB flags. Keep batches 1 through 10 below $0.10 each, then replay batch 0 at zero budget. Run `python cmd/locomo/probes/association.py` and `python cmd/locomo/probes/association.py coverage`. The older prototype section below describes the initial offline safeguard check before this reader evaluation.
+
+### Embedding-only follow-ups
+
+These additional runs measure retrieval on the same 1,986 questions without generating or judging new answers. Each kept the original full-message window and never removed a whole excerpt. None uses a decision model at query time.
+
+| Method | Source recall % | Complete / 1,531 | Multi-hop recall % | Complete / 279 | Cited turn lost on questions | Changed cited wording on questions |
+|---|---:|---:|---:|---:|---:|---:|
+| Query plus near-duplicate similarity | 93.05 | 1,360 | 85.48 | 192 | 0 | 2 |
+| 16 training examples per class | 93.17 | 1,362 | 85.61 | 193 | 1 | 26 |
+| 128 training examples per class | 93.23 | 1,365 | 85.78 | 195 | 1 | 22 |
+| 1,000 training examples per class | 93.18 | 1,364 | 85.52 | 194 | 2 | 29 |
+| Synthetic multilingual centroids | 93.45 | 1,371 | 86.08 | 198 | 1 | 33 |
+
+The first rule has no category labels. It protects the most query-relevant sentence in the selected chunk. Another sentence is removed only if its cosine with that anchor is at least 0.85 and its relevance falls below the same top-64 median. It changed 448 packets and added 221 turns in total. This rule is language-neutral, although the model, existing query instruction and sentence boundaries still affect multilingual performance.
+
+The next three rows use earlier Decisions labels for supervision. For each held-out conversation, other histories supply distinct sentences after excluding case-insensitive matches in the test history. SHA-256 order determines the sample. Normalize each 512d sentence vector, average separately for filler and useful sentences, then normalize each mean. Trim only when the cosine to filler exceeds the cosine to useful by at least 0.05. No query similarity adjustment is used in these centroid rows.
+
+The independent synthetic experiment generated 100 pairs per language across English, Spanish, French, German, Arabic, Mandarin, Hindi, Japanese, Portuguese and Vietnamese. Each pair consists of generic social padding and a similar utterance containing useful information. Direct OpenAI Decisions evaluated each utterance independently without the proposed class. The filter accepted 825 of 1,000 filler candidates (probability ≥ 0.95) and 997 of 1,000 useful candidates (probability ≤ 0.05). These are model judgments without human certification. After removing exact case-insensitive duplicates and overlaps with the benchmark, the two training sets contained 813 filler and 997 useful sentences. The two frozen means are 4,096 bytes as little-endian float32, useful first, filler second. They are specific to the Qwen3 embedding model and truncation. The multilingual training set alone does not establish multilingual retrieval quality.
+
+Generation and vetting used direct OpenAI Luna and Decisions. Qwen3 was the only model used via OpenRouter (57 batches of embeddings). Estimated total preparation cost was $0.077289, with $0.085183 accounted in the batch including reservations from two incomplete generation attempts. No incomplete set was used. The synthetic pair changed 1,924 packets, adding 5,043 turns in total. Of 1,531 standard questions with usable citations, 11 gained complete coverage and none lost complete coverage. The full reader results appear in the vetted synthetic compression section above.
+
+To reproduce, run the coverage build with `ASSOC_CENTERS=redundancy` to export sentence vectors. Use `python cmd/locomo/probes/centroids.py` with NumPy to fit the held-out centroids. The separate `assoc-vet` trial generates and checks examples in batch 1, or replays at zero budget in batch 0. Run `python cmd/locomo/probes/centroids.py synthetic` to export the fixed pair. For each source in `centroid16`, `centroid128`, `centroid1000` and `synthetic`, set `ASSOC_CENTERS` and run the offline coverage binary with `assoc-build`. Clear the variable before the other experiments.
+
+## Prototype-based excerpt compression at 8 KiB
+
+The full 1,986-question English LoCoMo test keeps the 81.37% Decisions compression rule, replacing its sentence labels with the nearest of nine cached Qwen3 category descriptions by cosine over the first 512 dimensions. Only lower-ranked excerpts are trimmed. The full-message window, Table, Q4 chunks, VECTOR8 vectors, speaker handling, ranker, reader and judge are unchanged. No category boost, query classification, graph or Decisions calls enter this variant. This differs from the earlier prototype ranking experiment.
+
+| Method | Correct | Overall % | Standard % | Multi-hop % | Temporal % | Open-domain % | Single-hop % | Adversarial % | Mean evidence tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Full index | 1,610 | 81.07 | 78.38 | 59.22 | 80.06 | 51.04 | 87.28 | 90.36 | 1,971.58 |
+| Decisions trimming | 1,616 | 81.37 | 78.57 | 63.12 | 79.44 | 48.96 | 86.80 | 91.03 | 1,956.30 |
+| Prototype trimming | 1,585 | 79.81 | 76.62 | 57.45 | 77.88 | 55.21 | 85.02 | 90.81 | 1,951.98 |
+
+Against the full index, prototype trimming gained 64 answers and lost 89 overall, with 53 gains and 80 losses on standard questions. Against Decisions it gained 47 and lost 78 overall, with 40 gains and 70 losses on standard questions. The paired 95% bootstrap intervals for the standard difference were −2.95 to −0.28 and −3.04 to −0.67 percentage points respectively (10,000 resamples of ten histories).
+
+### Protecting evidence
+
+Prototypes classified 10,488 of 17,111 sentence occurrences as filler (61.3%), versus 8,469 for Decisions (49.5%). An additional offline check required the filler cosine to exceed the next category by at least 0.05 and restored any excerpt that would have disappeared completely. This margin is exploratory. The check covers all 1,986 packets without reader or judge calls.
+
+| Method | Mean source recall % | Complete / 1,531 | Multi-hop recall % | Complete / 279 | Questions losing any previously included cited ID |
+|---|---:|---:|---:|---:|---:|
+| Full index | 93.05 | 1,360 | 85.48 | 192 | 0 |
+| Decisions | 93.32 | 1,361 | 85.79 | 190 | 32 |
+| Prototypes | 90.41 | 1,300 | 82.03 | 169 | 116 |
+| Prototypes with safeguards, retrieval only | 93.45 | 1,367 | 86.55 | 196 | 1 |
+
+Source IDs alone can hide answer loss. In 59 of the 1,531 questions with usable citations, the guarded method changed the text of at least one retained cited turn compared with the baseline. Some cuts removed only a farewell. In conv-47, question index 40 about pet tricks, it kept the general praise for Max but removed his specific ability to catch frisbees in mid-air. Keep the full index as the production default. A better follow-up would check the relevance of each proposed cut to the query and preserve the whole excerpt on uncertainty.
+
+The runner used direct OpenAI Luna Flex for 2,600 new reader and judge calls, estimated at $0.316014 across ten batches. The largest batch accounted for $0.032870. The nine prototype embeddings and all sentence vectors came from the Qwen3 cache, with no new embedding calls. A zero-budget replay validated the exact evidence and scores, with an 8,192-byte peak and median local retrieval time of 2.64 ms under shared ranking. No production changes.
+
+### Replay
+
+Use the existing Qwen3 cache and no-keyword control from the classification experiment. Rebuild both association binaries as documented below. Set `$env:ASSOC_PROTOTYPE_ONLY = '1'` for both offline `assoc-build` runs and clear it afterward. The scored variant is `probe-protodensity`. Use `-trial-batch 0 -budget 0` for cached replay or batches 1 through 10 under $0.10 each for uncached scoring. Run `python cmd/locomo/probes/association.py` for scores and add `coverage` for source recall. The guarded variant is only reported in coverage.
+
+## Selective embedding with verbatim retention at 8 KiB
+
+The full benchmark used the same 1,986 English LoCoMo questions, direct OpenAI Luna Flex reader and judge, cached Decisions labels and Qwen3 embeddings. Both offline retrieval runs produced identical evidence and source IDs. A zero-budget final replay verified all answers against the saved packets.
+
+| Index | Correct | Overall % | Standard % | Multi-hop % | Temporal % | Open-domain % | Single-hop % | Adversarial % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Full | 1610 | 81.07 | 78.38 | 59.22 | 80.06 | 51.04 | 87.28 | 90.36 |
+| Pruned | 1576 | 79.36 | 76.75 | 59.93 | 79.44 | 46.88 | 84.78 | 88.34 |
+| Selective, verbatim | 1591 | 80.11 | 77.4 | 60.28 | 77.88 | 46.88 | 86.44 | 89.46 |
+
+Keeping the original text recovered 15 correct answers over pruning at the same sentence embedding count. The full index answered 19 more questions correctly than selective embedding. Selective embedding gained three multi-hop answers against the full index but lost seven temporal, four open-domain, seven single-hop and four adversarial answers. Keep full indexing as the default when accuracy is the priority.
+
+Against the full index, selective embedding gained 65 and lost 84 answers overall, gaining 54 and losing 69 on standard questions. Against pruning, selective embedding gained 91 and lost 76 answers overall, gaining 74 and losing 64 on standard questions. The 95% paired bootstrap interval for the standard accuracy difference from the full index was -2.13 to 0.25 percentage points across ten histories.
+
+| Index | Rows | Sentence inputs | Table bytes | Source recall | Complete / 1,531 | Multi-hop recall | Complete / 279 | Mean tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Full | 5,882 | 17,111 | 8,267,444 | 93.05% | 1,360 | 85.48% | 192 | 1,971.58 |
+| Pruned | 4,530 | 8,642 | 5,617,590 | 92.29% | 1,338 | 85.62% | 185 | 1,942.74 |
+| Selective, verbatim | 5,882 | 8,642 | 6,075,753 | 92.18% | 1,340 | 83.95% | 181 | 1,947.78 |
+
+The benchmark overlay keeps the original Table schema and verifies all stored text, timestamps, IDs, speakers and sessions against the source. It skips sentences classified as filler when building Q4 chunks and VECTOR8 vectors. Each vector-bearing row stores one count byte followed by one original ordinal per embedded sentence in the chunk blob. This fixture supports at most 255 sentences per turn. Compressed excerpts cover the original span from the first to last matched sentence. The 1,352 turns containing only filler have no vectors. The runner reads these rows into memory for lexical matching and neighboring-turn promotion. Table size excludes that transient list and cached labels.
+
+The initial replay loads the original cached Qwen3 batches for comparison. The input counts measure the sentences actually passed for indexing. Selective embedding cut those inputs by 49.5% and Table bytes by 26.5%. It retrieved fewer cited turns on 60 valid standard questions and more on 41. Source recall counts even partial excerpts. The 8,192-byte maximum includes all headers and labels.
+
+To reproduce with the existing labels and vector cache, run `python cmd/locomo/probes/retain.py` and then `.locomo/assoc/retain.exe -mode focused -kib 8 -read -openai -qwen -n 0 -focus-trial assoc-retain -trial-batch 0 -budget 0`. Run `python cmd/locomo/probes/association.py coverage` for the retrieval report. The answer trial is `probe-retain`. Use batches 1–10 for scoring and batch zero for cached verification. The first attempt hit the OpenAI key spending limit. Resuming used 2,597 successful Luna calls with $0.315029 estimated new usage. The runner accounted for $0.470896 including retained failed-request reservations. The highest cumulative batch was $0.048277. No additional Decisions calls or Qwen3 embeddings were needed for this replay.
+
+## Classification, connections and sentence filtering at 8 KiB
+
+The control is main at `3b2208f`. Its public Context method reproduced every no-keyword packet byte for byte. Each condition covers the same 1,986 English LoCoMo questions, with 1,540 standard and 446 adversarial. Every answer uses at most 8,192 UTF-8 bytes of evidence including headers, the existing Luna Flex reader and the same judge. Repeated questions retain their original indices. No category, evidence ID or reference answer from LoCoMo enters retrieval. These are exploratory comparisons on the same ten conversations.
+
+### Accuracy and paired changes
+
+| Variant | Correct | Overall % | +/− | Std correct | Std % | Std +/− | Std Δ 95% interval |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Control | 1610 | 81.07 | 0/0 | 1207 | 78.38 | 0/0 | 0.0 to 0.0 |
+| Type boost | 1605 | 80.82 | 51/56 | 1200 | 77.92 | 41/48 | -1.45 to 0.5 |
+| Excerpt trimming | 1616 | 81.37 | 56/50 | 1210 | 78.57 | 47/44 | -0.59 to 0.82 |
+| Prototype boost | 1612 | 81.17 | 56/54 | 1212 | 78.7 | 48/43 | -0.61 to 1.39 |
+| Semantic links | 1603 | 80.72 | 51/58 | 1197 | 77.73 | 43/53 | -1.67 to 0.27 |
+| Context links | 1596 | 80.36 | 44/58 | 1198 | 77.79 | 36/45 | -1.6 to 0.35 |
+| Activation | 1588 | 79.96 | 48/70 | 1185 | 76.95 | 41/63 | -2.71 to -0.12 |
+| Typed activation | 1592 | 80.16 | 45/63 | 1193 | 77.47 | 36/50 | -2.11 to 0.33 |
+| Combined | 1603 | 80.72 | 59/66 | 1203 | 78.12 | 50/54 | -1.22 to 0.97 |
+| Prune at ingestion | 1576 | 79.36 | 71/105 | 1182 | 76.75 | 60/85 | -2.8 to -0.61 |
+
+Gains and losses are paired against the control. Intervals are 95% bootstrap ranges for the standard accuracy change in percentage points, resampling ten histories together 10,000 times per comparison. The combined row was selected on this evaluation set and needs independent validation. Small differences can reflect grading or sampling variation.
+
+| Variant | Multi-hop % | Temporal % | Open-domain % | Single-hop % | Adversarial % |
+| --- | --- | --- | --- | --- | --- |
+| Control | 59.22 | 80.06 | 51.04 | 87.28 | 90.36 |
+| Type boost | 60.28 | 78.19 | 48.96 | 87.04 | 90.81 |
+| Excerpt trimming | 63.12 | 79.44 | 48.96 | 86.8 | 91.03 |
+| Prototype boost | 60.28 | 80.37 | 52.08 | 87.28 | 89.69 |
+| Semantic links | 58.16 | 80.69 | 52.08 | 86.09 | 91.03 |
+| Context links | 58.87 | 77.88 | 52.08 | 87.04 | 89.24 |
+| Activation | 58.16 | 79.75 | 52.08 | 85.02 | 90.36 |
+| Typed activation | 58.16 | 78.82 | 51.04 | 86.44 | 89.46 |
+| Combined | 63.12 | 78.82 | 50.0 | 86.09 | 89.69 |
+| Prune at ingestion | 59.93 | 79.44 | 46.88 | 84.78 | 88.34 |
+
+Excerpt trimming gained six overall and eleven multi-hop answers. The embedding prototype gained five standard answers, the best standard result. Neither standard gain was conclusive. Combining them erased those overall and standard gains. All four connection methods trailed the control on both metrics. Context links led in source recall but lost 14 answers overall. Keep the production ranking and raw text. Excerpt trimming is the most promising candidate for independent multi-hop validation.
+
+### Evidence and expense
+
+| Variant | Recall % | Complete | Multi recall % | Multi complete | Mean tokens | Median ms | New QA calls | New QA cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Control | 93.05 | 1360 | 85.48 | 192 | 1971.58 | 3.0 | 0 | $0.0000 |
+| Type boost | 93.2 | 1363 | 86.1 | 195 | 1969.71 | 3.0 | 2441 | $0.2992 |
+| Excerpt trimming | 93.32 | 1361 | 85.79 | 190 | 1956.3 | 2.66 | 2603 | $0.3172 |
+| Prototype boost | 92.93 | 1354 | 85.1 | 189 | 1968.26 | 3.0 | 2576 | $0.3147 |
+| Semantic links | 93.28 | 1367 | 85.96 | 197 | 1973.97 | 3.0 | 2595 | $0.3190 |
+| Context links | 93.56 | 1370 | 86.03 | 195 | 1971.07 | 3.0 | 2377 | $0.2925 |
+| Activation | 93.11 | 1363 | 85.84 | 196 | 1973.96 | 3.0 | 877 | $0.1100 |
+| Typed activation | 93.29 | 1367 | 85.75 | 195 | 1973.39 | 3.0 | 2436 | $0.3009 |
+| Combined | 92.39 | 1346 | 85.46 | 189 | 1953.49 | 3.0 | 2586 | $0.3156 |
+| Prune at ingestion | 92.29 | 1338 | 85.62 | 185 | 1942.74 | 2.01 | 2658 | $0.3169 |
+
+Source recall is the average fraction of referenced message IDs represented in each packet over 1,531 standard questions with usable labels. Complete means all cited IDs appear, including partial excerpts. Nine standard questions had missing or invalid annotations. The multi-hop subset has 279 valid questions. A selected ID does not guarantee that its excerpt contains the answer. A separate instrumented replay verifies the actual packer's output against every scored packet. Median retrieval time uses cached embeddings and labels, shared ranks, concurrent execution and excludes API latency. Token estimates use o200k_base.
+
+Direct OpenAI handled 16,290 Decisions classifications ($0.3854) and 21,149 new Luna reader and judge calls. OpenRouter handled one Qwen3 embedding batch for nine prototypes ($0.00000084). All 114 runner batches together logged $2.9714 in estimated usage and $2.9716 in conservative reservations. The largest cumulative batch was $0.033217. The separate Jev sample used 238,998 input tokens (about $0.0100 at $0.042 per million) with a $0.091 ceiling. Total estimated new spend including Jev was $2.9815. Prices are estimates from usage, not invoices. QA costs depend on cache reuse and run order. In particular, many activation packets reused semantic-link answers. All 14,316 distinct sentence labels and 1,974 distinct question labels were cached. Only type boost uses Decisions for questions.
+
+### What changed
+
+- **Type boost** assigns one of nine labels to each sentence with OpenAI Decisions. The choices are identity, preference, event, intention, relationship, state, general knowledge, decision and conversational filler. A separate Decisions call selects the desired evidence type for the question, excluding filler. A match in the best chunk divides its original message rank plus 20 by 1.55. No text is generated.
+- **Excerpt trimming** leaves the normal full-message window intact. It removes filler from the other excerpts and spends any freed space on later evidence. No query classifier.
+- **Prototype boost** uses the same rank adjustment. Nine fixed category descriptions are embedded once. The highest cosine with the existing 512-dimensional sentence or question embedding determines the label. The question cannot select filler.
+- **Semantic links** use the same Q4 chunks as the library. For each chunk, take its three nearest distinct other messages by best chunk cosine in that history. For the first 12 baseline hits follow the winning chunk's links once. Boost a target using the strongest incoming positive cosine divided by (1 + zero-based seed rank / 8). Reorder using (rank + 20) / (1 + boost), with boost capped at 2. The exact all-pairs build is quadratic and for benchmarking only.
+- **Context links** instead consider the two preceding and two following turns in the session, using message cosine divided by turn distance and the same seed decay.
+- **Activation** sums incoming semantic votes from different seeds, retaining the cap.
+- **Typed activation** multiplies a vote by 0.15 if either chunk starts with filler, 0.75 for matching types, and 1.4 for complementary types. No query classifier.
+- **Combined** uses prototype boosting followed by excerpt trimming. The strongest graph method qualifies only with gains on both overall and standard accuracy.
+- **Prune at ingestion** drops all sentences classified as filler before Record, skipping empty turns and retaining original speaker, ID and timestamp. It uses the unmodified library ranking and compression. This is an additional comparison requested during the trial.
+
+### Ingestion tradeoff
+
+The full index contains 5,882 messages, 17,111 sentence embedding inputs, 11,012 Q4 chunks and 8,267,444 Table bytes. The separate semantic graph contains 33,036 directed links. Experimental labels and graph edges live outside the Table. Pruning leaves 4,530 messages, 8,642 sentence inputs (49.5% fewer) and 5,617,590 Table bytes (32.1% smaller). Bytes are the sum of mock bucket objects after recording. Input counts describe what would be embedded for a fresh index. Both index builds read cached vectors. Table object sizes can vary slightly across replays. When all sentences in a turn are removed, the turn and any context it supplied disappear from the index.
+
+Pruning lost 34 correct answers overall and 25 standard answers. It removed at least one cited message for 47 questions and all cited messages for 14. On those 47 questions it gained seven correct answers and lost eight. Among the 1,383 valid standard questions with the same number of cited turns in their packets, it gained 37 and lost 69. Identical counts can hide different sources, excerpts and surrounding context. The experiment cannot isolate which of those differences caused each loss. For example, one turn labeled entirely as filler was Jon's reply about the dance festival in conv-30, D1:28, which directly expresses the attitude asked about in the benchmark. Keep the original turns available even when trimming lower-ranked excerpts.
+
+### Separate Jev pilot
+
+Jev 1.16.0 and OpenAI Decisions used the same category descriptions on 256 distinct sentences and 256 distinct questions sampled by SHA-256 order. Jev agreed with OpenAI on 177/256 sentences and 185/256 questions. It classified 56 sentences as filler compared with 89 for OpenAI. This measures agreement without a gold classifier or downstream Jev accuracy. Jev outputs were kept separate from every scored condition. See the [TypeSafe API](https://docs.typesafe.ai/api) and [pricing](https://typesafe.ai/pricing).
+
+### Replay
+
+Prepare the no-keyword baseline and Qwen3 embedding cache in the language section below. The commands here use the populated cache and zero budget. Build from the repository root with Go and use Python 3 with tiktoken. The overlay exposes package-private ranking and packing only to this benchmark.
+
+```powershell
+$flags = '-mode focused -kib 8 -read -openai -qwen -n 0 -budget 0 -trial-batch 0'.Split(' ')
+go build '-overlay=cmd/locomo/probes/assoc.json' -o .locomo/assoc/bench.exe ./cmd/locomo
+python cmd/locomo/probes/coverage.py
+.locomo/assoc/bench.exe @flags -focus-trial assoc-label
+$env:ASSOC_COMBINE = ''
+.locomo/assoc/bench.exe @flags -focus-trial assoc-build
+.locomo/assoc/track.exe @flags -focus-trial assoc-build
+.locomo/assoc/track.exe @flags -focus-trial assoc-prune
+$env:ASSOC_COMBINE = 'prototype density'
+.locomo/assoc/bench.exe @flags -focus-trial assoc-build
+.locomo/assoc/track.exe @flags -focus-trial assoc-build
+$env:ASSOC_COMBINE = ''
+foreach ($v in 'type','density','prototype','semantic','adjacency','activation','typed','combined','pruned') {
+    .locomo/assoc/bench.exe @flags -focus-trial "probe-$v"
+}
+python cmd/locomo/probes/association.py
+python cmd/locomo/probes/association.py coverage
+python cmd/locomo/probes/association.py transitions
+```
+
+For fresh data, run assoc-label batches 1–24 before label replay, including the nine prototype embeddings in batch 1. For each probe run batches 1–10 before its batch 0 replay. Use a budget under $0.10 for each paid batch, including reservations for failed attempts. Record the output in `.locomo/assoc/<name>-<batch>.log` using label or the probe name without the prefix. Give retries a unique underscore suffix before the extension. The optional `python cmd/locomo/probes/jev.py 256` uses JEV on the separate 512-label sample, including cached calls.
+
+## Removing English retrieval rules at 8 KiB
+
+All trials keep the Table schema, 512-dimensional Q4 chunks, VECTOR8 messages, speaker matching, BM25, Qwen3 Embedding 8B and the existing Luna Flex reader and judge. No reader retries, Decisions, summaries or generated facts are involved. Inputs to the reader are capped at 8,192 bytes including headers and labels. The changes run only through a benchmark overlay.
+
+- **Current** uses the existing library. All 1,986 original English evidence strings matched the public library replay byte for byte.
+- **No keywords** disables temporal and aggregate routing. This removes the English question words, weekday and relative-time lists, and plural suffix checks. It retains the named-speaker balance and normal neighbor promotion.
+- **Unicode** uses Unicode sentence boundaries from uniseg v0.4.7 during ingestion and extraction, retaining the original routing.
+- **Both** uses Unicode sentence boundaries with no English query routing.
+- **Always spread** retains the original splitter and applies the session diversity rule to every query except those naming multiple speakers. It promotes neighbors of eight seeds instead of four.
+
+### LoCoMo
+
+The [original LoCoMo](https://github.com/snap-research/LoCoMo) and the [Chinese translation](https://huggingface.co/datasets/justis-xu/memory-eval-zh) each contain 5,882 turns and 1,986 questions across ten histories. All category and evidence ID lists align. The 1,540 standard questions exclude 446 adversarial questions. Compare paired differences within a language. Translation and grading can affect differences between languages. Both language sets retain their published reference answers.
+
+| Language | Variant | Overall % | +/− | Standard % | Std +/− | Multi % | Temporal % | Open % | Single % | Adv % | Tokens | Median ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| en | Current | 80.92 | 0/0 | 78.12 | 0/0 | 60.28 | 80.37 | 52.08 | 86.21 | 90.58 | 1978.22 | 7.09 |
+| en | No keywords | 81.07 | 33/30 | 78.38 | 31/27 | 59.22 | 80.06 | 51.04 | 87.28 | 90.36 | 1971.58 | 7.01 |
+| en | Unicode | 80.72 | 11/15 | 77.92 | 10/13 | 58.16 | 81.0 | 55.21 | 85.97 | 90.36 | 1978.12 | 7.63 |
+| en | Both | 80.87 | 40/41 | 78.18 | 37/36 | 58.51 | 79.44 | 54.17 | 87.04 | 90.13 | 1971.54 | 7.54 |
+| en | Always spread | 79.56 | 27/54 | 76.3 | 18/46 | 57.8 | 78.82 | 55.21 | 83.95 | 90.81 | 1989.9 | 7.18 |
+| zh | Current | 77.24 | 0/0 | 74.29 | 0/0 | 57.45 | 72.9 | 48.96 | 83.35 | 87.44 | 2361.85 | 5.01 |
+| zh | No keywords | 77.24 | 0/0 | 74.29 | 0/0 | 57.45 | 72.9 | 48.96 | 83.35 | 87.44 | 2361.85 | 5.05 |
+| zh | Unicode | 77.04 | 98/102 | 74.42 | 94/92 | 54.61 | 74.14 | 48.96 | 84.07 | 86.1 | 2400.35 | 4.14 |
+| zh | Both | 77.04 | 98/102 | 74.42 | 94/92 | 54.61 | 74.14 | 48.96 | 84.07 | 86.1 | 2400.35 | 4.07 |
+| zh | Always spread | 75.68 | 67/98 | 72.08 | 53/87 | 51.42 | 72.59 | 46.88 | 81.69 | 88.12 | 2371.29 | 5.2 |
+
+Overall and standard gains and losses are paired against the same language's current control. Multi-hop, temporal, open-domain, single-hop and adversarial denominators are 282, 321, 96, 841 and 446. Evidence tokens use tiktoken o200k_base. Local retrieval timings are indicative and include shared Table ranking, routing and packing with cached vectors under concurrent load. They exclude inference, network calls and ingestion.
+
+Removing English query routing is the simplest candidate. It changed 784 English packets and improved standard accuracy by four answers out of 1,540. Single-hop gained nine answers while multi-hop lost three, temporal lost one and open-domain lost one. The paired 95% bootstrap interval for the standard difference is −1.01 to +1.55 percentage points (10,000 resamples of ten histories). This is weak evidence for an accuracy gain. Chinese packets were unchanged. Unicode splitting changed all Chinese packets, gaining 98 and losing 102 answers overall. Neither Unicode splitting nor unconditional session diversity consistently helped dialogue.
+
+### Multilingual passage check
+
+For [MLQA](https://github.com/facebookresearch/MLQA) the runner selects 64 distinct same-language development passages per language with 300–3,000 UTF-8 bytes, sorted by a hash of the first question ID. It uses each passage as a message with a common speaker and date, asks the first question about it and grades against the first reference with the same Luna judge. Each language has its own retrieval pool. These results describe this 320-question retrieval check and are separate from official extractive QA scores and conversational LoCoMo.
+
+| Language | Current | No keywords | Unicode | Both | Always spread |
+| --- | --- | --- | --- | --- | --- |
+| Arabic | 46/64 | 46/64 | 43/64 | 43/64 | 49/64 |
+| German | 44/64 | 44/64 | 41/64 | 41/64 | 48/64 |
+| Spanish | 47/64 | 47/64 | 47/64 | 47/64 | 54/64 |
+| Hindi | 50/64 | 50/64 | 50/64 | 50/64 | 51/64 |
+| Vietnamese | 46/64 | 46/64 | 47/64 | 47/64 | 54/64 |
+| Pooled | 233/320 | 233/320 | 228/320 | 228/320 | 256/320 |
+
+No English routing rule changed a packet on these five samples. The Unicode splitter changed 247 of 320. Always spread has only one session to choose from here. Its gain comes from changing neighbor promotion on independent passages. It does not establish a benefit for dialogue. English model instructions and the Unicode letter/number tokenizer remain unchanged throughout. In particular, that tokenizer does not implement dictionary word segmentation for unspaced scripts.
+
+### Verification and reproduction
+
+The first experimental implementation accidentally reversed the named-speaker order for some English questions. The corrected overlay calls the same routing code as the control for multi-speaker queries. A regression test checks that ordering, plus sentence boundaries in Chinese and Hindi. All final comparisons use the corrected evidence. The budget counts the superseded attempts too. Final scores use a zero-budget replay from the shared cache so that identical packets and questions reuse the same answer and grade.
+
+Across 146 batches the largest cumulative reservation was $0.071156 including retries. The runner logged 16,022 direct OpenAI Luna calls ($1.837394) and 865 OpenRouter Qwen3 embedding batches ($0.006952). Estimated new usage was $1.844346, with $2.337255 conservatively accounted including failed requests. Cached work is excluded from new usage. These figures are runner estimates, not an invoice.
+
+Download the [Chinese JSON](https://huggingface.co/datasets/justis-xu/memory-eval-zh/resolve/e209267490c686980b29c1bd9571a01edcde1877/locomo/locomo10_zh.json) to `.locomo/lang/zh.json` and the [MLQA archive](https://dl.fbaipublicfiles.com/MLQA/MLQA_V1.zip) to `.locomo/lang/mlqa.zip`. Prepare the original English library replay first. From the repository root, use PowerShell with Python, tiktoken and Go installed.
+
+```powershell
+python cmd/locomo/probes/mlqa.py
+python cmd/locomo/probes/language.py
+$flags = '-mode focused -kib 8 -read -openai -qwen -n 0 -budget 0 -trial-batch 0'.Split(' ')
+foreach ($lang in 'en','zh','mlqa') {
+    foreach ($u in '0','1') {
+        $env:LANG_UAX = $u
+        .locomo/lang/language.exe @flags -language $lang -focus-trial lang-build
+    }
+    foreach ($variant in 'langbase','neutral','uax','simple','spread') {
+        if ($lang -eq 'en' -and $variant -eq 'langbase') { continue }
+        .locomo/lang/language.exe @flags -language $lang -focus-trial "probe-$variant"
+    }
+}
+python cmd/locomo/probes/languages_report.py
+```
+
+This example is offline. Fresh runs use batch 1 for each embedding preparation, then batches 1–10 per scoring condition, each with a positive cap below $0.10. Record each run under `.locomo/lang/` as `setup-<lang>-<u>.log` or `<lang>-<variant>-<batch>.log`. Deduct earlier reservations when retrying, append a unique `-rN` before the extension, and run batch 0 for the final report. Identical evidence can replay directly from the other condition's cache.
+
+## Decisions after abstention and local calendar dates
+
+All 1,986 questions use the original references, Luna judge and an 8,192-byte evidence cap. The three Decisions variants use the same frozen baseline evidence, original answers and revised reader responses. The runner applies one Luna predicate after each of the 502 explicit abstentions. It retries at probability 0.5 or above and preserves the original answer on refusal. No category, grade, reference or retry answer is supplied to Decisions. The notes come from the first reader response. The question-only variant has no evidence to evaluate support.
+
+| Variant | Overall | Standard | Multi-hop | Temporal | Open-domain | Single-hop | Adversarial | Retries | Refusals | Gains / losses vs selective | New calls | USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Library | 80.92% | 78.12% | 60.28% | 80.37% | 52.08% | 86.21% | 90.58% | 0 | — | 0 / 3 | 0 | 0 |
+| Selective retry | 81.07% | 78.31% | 60.28% | 80.37% | 55.21% | 86.21% | 90.58% | 9 | — | — | 0 | 0 |
+| Question | 80.92% | 78.12% | 60.28% | 80.37% | 52.08% | 86.21% | 90.58% | 1 | 224 | 0 / 3 | 501 | 0.0065265 |
+| Question + notes | 81.07% | 78.38% | 60.28% | 81.00% | 53.12% | 86.33% | 90.36% | 49 | 14 | 4 / 4 | 501 | 0.0131564 |
+| Question + evidence | 80.77% | 78.31% | 60.28% | 81.31% | 52.08% | 86.21% | 89.24% | 155 | 36 | 3 / 9 | 501 | 0.1096629 |
+
+All 1,506 votes were verified against cached predicate results and the selected answers and grades. One duplicate input per variant was served from cache. The notes variant traded one adversarial answer for one standard answer on net compared with selective retry. It required 40 extra reader retries and 501 new Decisions calls. Keep selective retry as the simpler experimental option. Total Decisions spend was $0.1293458 across 30 batches and the largest batch was $0.0124811. All requests used OpenAI directly. No new embeddings were required.
+
+### Calendar follow-up
+
+The separate calendar trial changed 311 evidence packets and achieved 1,601/1,986 (80.61%), 1,197/1,540 standard (77.73%) and 252/321 temporal (78.50%). It gained 10 and lost 16 against the library. It averaged 1,987 evidence tokens with 5.00 ms median retrieval and cost $0.04995636 for 420 uncached reader and judge calls over ten batches. Peak batch cost was $0.0057811.
+
+The runner matches compound phrases first, preserves the source wording, annotates only questions that ask for time or duration, and uses source locations before packing. It interprets calendar weeks as Monday through Sunday and keeps month and year precision. This choice can conflict with references that describe a rolling week. For example, conv-41 index 4 expects the week before January 1, 2023 and the judge rejected December 19–25. The dataset has no offsets. An additional test covers UTC+4 near midnight. The production table retains UTC instants and cannot reconstruct the original time zone on its own.
+
+A verified annotation mismatch occurs at conv-26, question index 5. In D2:1, on Thursday May 25, 2023, Melanie says she ran the charity race “last Saturday”. May 20 is correct. The reference specifies the previous Sunday (May 21). The original judge marked May 20 wrong. No score above was adjusted.
+
+For replay, use the probe commands below with `probe-gate-question`, `probe-gate-notes`, `probe-gate-evidence` and `probe-calendar` in batches 1–10. Set `PROBES=calendar` during offline preparation for the calendar packets. The gates require cached baseline and revised reader responses and grades. Run `python cmd/locomo/probes/report.py select gate-question gate-notes gate-evidence calendar` to audit the traces and per-batch costs.
+
+## Standard accuracy probes at 8 KiB
+
+The frozen control is the public 512d Q4 library with 1,986 questions across ten histories. Standard accuracy excludes 446 adversarial questions. The standard target of 90% requires 1,386 correct answers out of 1,540. All variants use the same Table, cached Qwen3 Embedding 8B inputs, 8,192-byte evidence ceiling and Luna Flex judge. No generation ran during ingestion. Reader calls use OpenAI directly. No production code changed.
+
+### Accuracy
+
+| Variant | Overall | Standard | Multi-hop | Temporal | Open-domain | Single-hop | Adversarial | All +/− | Standard +/− |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Luna baseline | 80.92 | 78.12 | 60.28 | 80.37 | 52.08 | 86.21 | 90.58 | 0/0 | 0/0 |
+| Luna pilot | 81.19 | 79.87 | 57.14 | 72.22 | 69.23 | 92.68 | 86.05 | 0/0 | 0/0 |
+| Terra pilot | 81.68 | 78.62 | 60.71 | 66.67 | 76.92 | 90.24 | 93.02 | 9/8 | 6/8 |
+| Revised prompt | 80.01 | 77.6 | 59.57 | 79.13 | 55.21 | 85.61 | 88.34 | 45/63 | 40/48 |
+| Route inference | 80.97 | 78.18 | 60.28 | 80.37 | 53.12 | 86.21 | 90.58 | 4/3 | 4/3 |
+| Retry abstentions | 80.92 | 78.83 | 60.28 | 81.31 | 59.38 | 86.33 | 88.12 | 11/11 | 11/0 |
+| Route ∩ retry | 81.07 | 78.31 | 60.28 | 80.37 | 55.21 | 86.21 | 90.58 | 3/0 | 3/0 |
+| Route ∪ retry | 80.82 | 78.7 | 60.28 | 81.31 | 57.29 | 86.33 | 88.12 | 12/14 | 12/3 |
+| MiniLM | 80.01 | 77.08 | 56.38 | 80.37 | 50.0 | 85.85 | 90.13 | 60/78 | 52/68 |
+| Dialogue | 80.11 | 77.21 | 58.16 | 80.06 | 54.17 | 85.14 | 90.13 | 49/65 | 43/57 |
+| MMR | 80.92 | 78.05 | 60.28 | 80.06 | 50.0 | 86.44 | 90.81 | 20/20 | 18/19 |
+| Calendar | 80.66 | 77.86 | 59.22 | 81.0 | 51.04 | 85.97 | 90.36 | 10/15 | 10/14 |
+| Extraction | 80.66 | 78.12 | 59.57 | 79.13 | 50.0 | 87.16 | 89.46 | 52/57 | 48/48 |
+| Fan-out | 80.06 | 77.14 | 59.22 | 79.13 | 47.92 | 85.73 | 90.13 | 16/33 | 15/30 |
+
+All category values are percentages. Paired gains and losses compare each question to the same library answer grade. Terra used the original prompt on every tenth question in each history starting with index zero. The pilot control uses those exact same 202 questions, including 159 standard. Terra lost two standard answers so we stopped at the screen. Every other condition covers the full dataset.
+
+### Interpretation
+
+Keep the current library. The revised prompt improved open-domain accuracy but lost eight standard answers overall. Routing gained one standard answer. Retrying explicit abstentions with the revised instructions gained 11 standard answers, lost 11 adversarial answers and required 502 extra reads. Even a perfect fix for all 107 incorrect explicit standard abstentions would reach only 1,310/1,540 (85.06%).
+
+The two reader changes that improved standard accuracy were combined in both directions. Their union gained nine standard answers, three fewer than the sum of their independent gains. Their intersection sent nine retries, gaining three open-domain answers without losses. Those three answers are too little evidence for a production change.
+
+No tested retrieval change increased standard accuracy. Extraction traded 48 gains for 48 losses and used cached vectors beyond the permanent table. The weekday and relative-date expansion gained two temporal answers but lost four standard answers overall. MMR traded 20 overall gains for 20 losses. Bringing back prior dialogue and searching for a name mentioned just once lost 14 and 15 standard answers on net. The local cross-encoder increased latency substantially. None qualified for the combined run.
+
+Even selecting a correct answer whenever any full run got one would yield 1,312/1,540 (85.19%). Every full run missed 80 multi-hop, 40 temporal, 32 open-domain and 76 single-hop questions in common (228 total). Reaching 90% requires solving at least 74 of these even with perfect selection on everything else. This retrospective calculation uses the grades and only bounds selection among these observed answers.
+
+### Query cost
+
+| Variant | Changed packets | Median / p95 ms | Tokens / packet | Tokens / question | Extra reads | API calls | USD | USD incl. reservations | Peak batch USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Luna baseline | 0 | 4.67 / 7.1 | 1978.22 | 1978.22 | 0 | 0 | 0 | 0 | 0 |
+| Luna pilot | 0 | 4.51 / 6.51 | 1976.5 | 1976.5 | 0 | 0 | 0 | 0 | 0 |
+| Terra pilot | 0 | 4.51 / 6.51 | 1976.5 | 1976.5 | 0 | 293 | 0.261185 | 0.2611855 | 0.03102425 |
+| Revised prompt | 0 | 4.67 / 7.1 | 1978.22 | 1978.22 | 0 | 2679 | 0.333878 | 0.33387868 | 0.0345135 |
+| Route inference | 0 | 4.67 / 7.1 | 1978.22 | 1978.22 | 0 | 0 | 0.0 | 0.0 | 0.0 |
+| Retry abstentions | 0 | 4.67 / 7.1 | 1978.22 | 2478.48 | 502 | 0 | 0.0 | 0.0 | 0.0 |
+| Route ∩ retry | 0 | 4.67 / 7.1 | 1978.22 | 1986.92 | 9 | 0 | 0.0 | 0.0 | 0.0 |
+| Route ∪ retry | 0 | 4.67 / 7.1 | 1978.22 | 2469.78 | 493 | 0 | 0.0 | 0.0 | 0.0 |
+| MiniLM | 1986 | 236.57 / 350.21 | 1976.31 | 1976.31 | 0 | 2618 | 0.318695 | 0.31869498 | 0.03327186 |
+| Dialogue | 1986 | 5.0 / 7.51 | 1976.57 | 1976.57 | 0 | 2602 | 0.317598 | 0.40914961 | 0.04722661 |
+| MMR | 731 | 5.5 / 8.48 | 1976.57 | 1976.57 | 0 | 1015 | 0.124189 | 0.20400752 | 0.0291389 |
+| Calendar | 443 | 5.0 / 9.91 | 1981.77 | 1981.77 | 0 | 570 | 0.071394 | 0.13760226 | 0.0233067 |
+| Extraction | 1986 | 7.51 / 10.59 | 1972.92 | 1972.92 | 0 | 2623 | 0.319189 | 0.42742493 | 0.04744821 |
+| Fan-out | 670 | 5.08 / 8.1 | 1977.43 | 1977.43 | 0 | 942 | 0.115451 | 0.20428022 | 0.0286248 |
+
+The local timings in milliseconds include Table ranking and packing with warm embeddings, measured one conversation at a time. Each variant shares the same measured initial rank time. MiniLM adds actual CPU scoring time measured separately, including tokenization. Machine load and concurrent benchmark work affect these numbers. They exclude reader, judge, network and ingestion time. MMR keeps the Q4 blocks in memory. Extraction uses the original cached sentence vectors, which are unavailable from the production table alone.
+
+Evidence counts use tiktoken `o200k_base` on the exact rendered packet. The second token column counts repeated reads of that same packet. Instructions, questions and completions are excluded. Calls count new successful reader and judge requests together. A zero means cache replay. Every proposed policy would normally need one reader per question plus the listed retries. The benchmark judge is separate from serving. USD estimates use the runner's token rates and rounded per-run logs. The conservative accounting includes failed and canceled requests at their full reservations, including rate-limit retries. No new embedding API calls were necessary.
+
+The runner recorded 13,342 new successful requests and an estimated $1.8616 in usage. Including outstanding reservations for unsuccessful attempts brings the conservative total to $2.2962. The highest cumulative batch including retries was $0.047448.
+
+### Design and reproduction
+
+- The revised prompt adds inference, date arithmetic, attribution and list checks. Routing uses that prompt for questions containing would, could, might, likely, probably, plausible or think. Retry re-reads the same packet with the revised prompt after an explicit insufficient-information answer. The union routes first and retries remaining baseline abstentions. The intersection retries only abstentions matching the routing rule. These exploratory policies use no category or answer labels. Their gains were measured on the same dataset used to develop them.
+- The cross-encoder scores 64 hybrid candidates with [MS MARCO MiniLM L-2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-2-v2) locally on CPU, sorting those hits before the usual packing step. Each pair includes the question and attributed message. The remaining order stays intact.
+- Dialogue reconstruction promotes the previous speaker turn for short or ambiguous replies in the top 32, respecting session boundaries. MMR greedily selects 64 of 128 candidates using rank plus 100 times maximum chunk cosine on list and relationship questions. Fan-out runs one extra local BM25 search on complex questions when a new capitalized name appears only once among the first 12 hits. That naming heuristic can also match ordinary capitalized words.
+- Temporal questions receive weekday headers and dates for today, yesterday, tomorrow, last weekday and numeric days ago. The runner repacks after expansion to stay within budget. Extraction selects the highest cosine sentence and its more relevant neighbor for compressible messages with at least three sentences among the first 120 candidates, preserving the verbatim window.
+
+The benchmark uses a Go overlay for private candidate access. Build from the repo root. Start with the cached library replay, then run these commands in PowerShell. Place the cross-encoder's `tokenizer.json` and `onnx/model_quint8_avx2.onnx` in `.locomo/ce/` by filename. Python dependencies are numpy, tokenizers, onnxruntime and tiktoken.
+
+```powershell
+New-Item -ItemType Directory -Force .locomo/probes | Out-Null
+git show ef0a7b5:focus.go | Set-Content -Encoding utf8NoBOM .locomo/probes/legacy.txt
+go build '-overlay=cmd/locomo/probes/overlay.json' -o .locomo/probes/prepare.exe ./cmd/locomo
+$flags = '-mode focused -kib 8 -read -openai -qwen -n 0'.Split(' ')
+$env:PROBES = ''
+.locomo/probes/prepare.exe @flags -focus-trial probe-prepare -trial-batch 0 -budget 0
+python cmd/locomo/probes/cross.py
+$env:PROBES = 'cross dialogue mmr time extract fan'
+.locomo/probes/prepare.exe @flags -focus-trial probe-prepare -trial-batch 0 -budget 0
+go build -o .locomo/probes/run.exe ./cmd/locomo
+.locomo/probes/run.exe @flags -focus-trial probe-cross -trial-batch 1 -budget 0
+python cmd/locomo/probes/report.py
+```
+
+The example replays the first cross-encoder batch. Use batches 1–10 for prompt, cross, dialogue, mmr, time, extract and fan. Use 1, 11, …, 91 for terra and 0 for route, retry, pair and select after caching prompt. Prefix each with `probe-`. Capture each run's output in `.locomo/probes/<name>-<batch>.log` without the prefix and add a unique suffix for retries. The report adds reservations across attempts. Offline runs use zero budget. Fresh runs require a positive cap below $0.10 and any retries must deduct previous reservations. Keep earlier logs for cost reporting.
+
+## Memori facts and linked summaries at 8 KiB
+
+All five conditions used the same 1,986 questions, Qwen3 Embedding 8B via OpenRouter, and direct OpenAI GPT-6 Luna Flex for reading and grading. The standard subset excludes 446 adversarial questions. The cached library control uses 512-dimensional VECTOR8 messages and Q4 chunks.
+
+| Variant | Correct / 1,986 | Accuracy | Standard / 1,540 | Multi-hop / 282 | Gains / losses | Mean tokens | Total tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A `library` | 1607 | 80.92% | 1203 | 170 | 0 / 0 | 1978.22 | 3928749 |
+| B `memori-facts` | 1278 | 64.35% | 853 | 88 | 85 / 414 | 187.09 | 371557 |
+| C `memori-context` | 1436 | 72.31% | 1011 | 109 | 89 / 260 | 434.48 | 862883 |
+| D `memori-full` | 1496 | 75.33% | 1080 | 124 | 104 / 215 | 1126.64 | 2237506 |
+| E `memori-chunks` | 1609 | 81.02% | 1202 | 169 | 66 / 64 | 1836.31 | 3646913 |
+
+E gained three adversarial answers and lost one standard answer on net. Its two extra correct answers and 7.2% token saving provide little reason to add summary generation. Keep the LLM-free library default.
+
+Token counts measure the actual rendered evidence with tiktoken `o200k_base`, including dates and labels. They exclude instructions, questions, generation, grading and upstream preparation. These are controlled runner comparisons using [Memori's precomputed data](https://github.com/lborro/memori-aa-data/blob/main/advanced_augmented_memories.json). The [Memori notebook](https://github.com/MemoriLabs/Memori/blob/main/benchmarks/02_run_benchmark.ipynb) uses different models and grading. Our runner made no ingestion generation calls. Only A works directly from raw conversations without externally generated material.
+
+* B–D embed and lexically index each of 3,681 facts with its contextual description. Fuse the top 20 positive BM25 hits and top 20 cosine hits (512 dimensions) with equal reciprocal rank weights and offset 60. B shows the ten selected dated facts, C adds their descriptions and D adds complete linked summaries.
+* E uses Memo's public retrieval with 6,144 bytes for chunks. D and E add complete summaries in descending order of retained line count per date until no more fit. Dates uniquely identify sessions within each history. All 272 session timestamps match the source.
+
+The runner accounted for $0.828040030 across 40 paid batches including reruns, or $0.863633530 including a failed DNS reservation. The highest cumulative batch was $0.050704 including that reservation. During verification, 11 questions had different fact lists across variants. Replaying affected batches with the final embedding cache aligned all ten facts for every question. One grade for C (conv-42 index 35) changed from correct to incorrect on cache replay with identical evidence and answer. The table uses the final replay. All four experimental variants matched their final batch evidence, answers and grades on full offline replay.
+
+To replay, save the [augmented JSON](https://raw.githubusercontent.com/lborro/memori-aa-data/main/advanced_augmented_memories.json) as `.locomo/memori-aa-review.json` (SHA-256 `80d1ad854f0b33e5ba064ce562bf630fdf12eeb290207dfaaafa9c1c04bf3e13`). Run each variant with batch 0 for offline replay. For fresh runs of B–E use batches 1–10 separately with `-budget 0.095`. The Python report expects the library batch 0 and all ten individual batches per variant, and requires tiktoken.
+
+```sh
+go run ./cmd/locomo -mode focused -kib 8 -read -openai -qwen -n 0 -focus-trial memori-full -trial-batch 0 -budget 0
+python cmd/locomo/augmented.py
+```
 
 ## Message vector width with 512-dimensional Q4 chunks
 
@@ -1283,7 +2143,7 @@ The GPT-4o-mini rows of [MEMOIR, Table 1](https://arxiv.org/pdf/2611.07631#page=
 
 ## Reproduction
 
-Use Go 1.27, Python 3.10+ and NLTK for the supplemental token score. Download LoCoMo as in the [README](README.md#locomo-retrieval-benchmark). Set `OPENROUTER` in the environment or root `.env`. The following full evaluation uses separate invocations, each with its own $0.10 ceiling. Uncached phases may stop before finishing. To replay without spending, add `-budget 0` to every Go command.
+Use Go 1.27, Python 3.10+ and NLTK for the supplemental token score. Download LoCoMo as in the [retrieval setup](#locomo-retrieval-benchmark). Set `OPENROUTER` in the environment or root `.env`. The following full evaluation uses separate invocations, each with its own $0.10 ceiling. Uncached phases may stop before finishing. To replay without spending, add `-budget 0` to every Go command.
 
 ```powershell
 python cmd/locomo/pilots.py
@@ -1299,3 +2159,64 @@ foreach ($dataset in 'locomo','oracle','convo') {
 }
 python cmd/locomo/report.py
 ```
+
+## Historical LoCoMo commands
+
+Run `go run ./cmd/locomo` from the repository root with `locomo10.json` available. The default tests the historical episode baseline on 100 fixed questions across ten histories. It rebuilds the bank with cached Luna summaries and Qwen vectors, then uses the cached reader and judge responses when possible. Full benchmark files are left intact.
+
+| Command | Purpose |
+|---|---|
+| `go run ./cmd/locomo` | 100 questions with GPT-6 Luna |
+| `go run ./cmd/locomo -budget 0` | Cache only, fail on a miss |
+| `go run ./cmd/locomo -mode focused -openai -n 0 -kib 8 -budget 0 -read` | Rebuild banks and answer all questions from cache. Use `-prepare` to save contexts and `-judge` to grade the answers. |
+| `go run ./cmd/locomo -compare -budget 0` | Replay the [six retrieval variants](BENCHMARKS.md#retrieval-experiments) from cache |
+| `go run ./cmd/locomo -facts -only conv-26,conv-30,conv-41,conv-42 -limit 25 -budget 0` | Replay the [episode prompt experiment](BENCHMARKS.md#episode-generation) from cache |
+| `go run ./cmd/locomo -nano` | Compare Mistral 5 Nano and Luna on the same 100 contexts |
+
+**Each invocation has a $0.10 ceiling.** Use `-budget` to lower it. All models and retries share one allowance. Before each attempt the runner reserves the maximum output cost and a conservative input allowance based on request bytes and framing. It limits provider rates, settles reported costs and retains reservations for uncertain attempts. It may stop early if the next reservation would exceed the cap. This is a client-side guard, not an account-wide billing limit. A cold cache can exceed the available budget. Each separate command starts a fresh allowance.
+
+Add `-openai` to send uncached Luna requests directly to OpenAI using `OPENAI` from the environment or root `.env`. Both routes share the Luna cache. The guard charges direct calls at standard short-context rates using reported token counts, before any discounts or credits. Direct requests over 64,000 encoded bytes stop before sending. Qwen and Nano still use `OPENROUTER`.
+
+See the [five-way comparison](BENCHMARKS.md) for LoCoMo and two smaller LongMemEval Oracle and ConvoMem pilots. It scores answers separately from the retrieval measurements below.
+
+## LoCoMo retrieval benchmark
+
+Run from the repository root. The [public LoCoMo dataset](https://github.com/snap-research/locomo) and model cache are ignored by Git. Each conversation gets its own Table bank backed by a local mock S3 server.
+
+```sh
+curl -fL https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json -o locomo10.json
+go test ./...
+go run ./cmd/locomo -mode turns -n 0
+go run ./cmd/locomo -mode chunks -n 0
+go run ./cmd/locomo -mode episodes -n 0
+```
+
+Pass `-n 1` to test retrieval on the first conversation or `-n 0` for all ten. For uncached model calls set `OPENROUTER` in the environment or root `.env`. Episode generation uses `openai/gpt-6-luna`.
+
+By default the runner hashes word counts locally. Add `-qwen` to any mode to embed the indexed text and questions through [Qwen3 Embedding 8B on OpenRouter](https://openrouter.ai/qwen/qwen3-embedding-8b). Only questions receive a retrieval instruction. The runner caches Luna responses and Qwen vectors under `.locomo/`. Reported cost covers new calls only. Query vectors are prepared before scoring, so mean retrieval time excludes Qwen API latency.
+
+All runs use Table's VECTOR8 cosine search with 4,096 dimensions. Sessions are split into pages of up to 20 turns. The runner uses text only, orders turns within each session by dialogue order, and excludes adversarial questions and questions without usable evidence IDs.
+
+Recall@k averages the fraction of each question's evidence IDs found in the first k hits. MRR@10 uses the first hit containing any evidence. Recall@4KiB counts whole results in ranked order until the next result would exceed 4,096 UTF-8 bytes of text. These metrics measure source coverage. A retrieved summary may still omit the answer.
+
+### Qwen3 Embedding 8B
+
+Run `go run ./cmd/locomo -qwen -mode episodes -n 0` and substitute `turns` or `chunks` for the baselines. All three runs used the same 1,531 scored questions and shared their cached question vectors. Episodes reused the exact Luna summaries from the lexical baseline. The three successful runs reported $0.00538 in new embedding costs combined. Replaying the cache reproduced these scores without API calls.
+
+| Representation | Recall@1 | Recall@5 | Recall@10 | MRR@10 | Recall@4KiB |
+|---|---:|---:|---:|---:|---:|
+| Raw turns | 29.5% | 50.9% | 59.4% | 0.444 | 75.2% |
+| Fixed chunks | 27.4% | 57.8% | 73.3% | 0.457 | 34.5% |
+| Episodes without merging | 50.8% | 77.2% | 86.5% | 0.687 | 82.0% |
+
+### Lexical baseline
+
+All 10 conversations contributed 5,882 turns. Of 1,986 questions, 1,531 were scored. We excluded 446 adversarial cases and nine others without usable labels. The episode run used 399 Luna calls costing $0.157175 in total. Replaying the cache required zero calls.
+
+| Representation | Recall@1 | Recall@5 | Recall@10 | MRR@10 | Recall@4KiB |
+|---|---:|---:|---:|---:|---:|
+| Raw turns | 11.9% | 21.4% | 29.0% | 0.182 | 43.4% |
+| Fixed chunks | 18.3% | 45.1% | 63.8% | 0.345 | 23.4% |
+| Episodes without merging | 25.3% | 48.2% | 60.1% | 0.393 | 56.1% |
+
+This is a single text-only retrieval run. Generation and the ordering of tied results can vary. The dataset SHA-256 was `79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`.
