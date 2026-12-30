@@ -124,7 +124,7 @@ embeddings. See [answer routing](SPEC.md#answer-routing).
 ## Storage
 
 Each message occupies one row with its stream, speaker, timestamp, text,
-a `VECTOR8` message vector and a `BLOB` of Q4 chunk vectors. Memo derives
+a Q8 message vector (`VECTOR8`) and Q4 chunk vectors (`BLOB`). Memo derives
 the message vector from the chunks. It uses up to the first 512 dimensions
 of each embedding. Set `Dims` to the provider's actual output width.
 
