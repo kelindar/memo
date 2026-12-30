@@ -43,6 +43,7 @@ const budget = 4096
 var luna = regexp.MustCompile("^" + model + "(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$")
 
 type router struct {
+	benchOutput                                  string
 	preserveCalls, candidates, restored, refused int
 	preserveCost                                 float64
 	lunaFlex                                     bool
@@ -83,8 +84,10 @@ func (r *router) chat(ctx context.Context, model, prompt string) (string, error)
 }
 
 func (r *router) complete(ctx context.Context, id, prompt, path string) (string, error) {
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := readResponse(path); err == nil {
 		return string(data), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	direct := (id == model || id == terra) && r.openAI != ""
 	if id == terra && !direct {
@@ -120,6 +123,10 @@ func (r *router) complete(ctx context.Context, id, prompt, path string) (string,
 		params["service_tier"] = "default"
 		if id == model && r.lunaFlex {
 			price = lunaFlexRates
+			if strings.HasPrefix(prompt, reasonPrompt) {
+				params["reasoning_effort"] = "high"
+				maxTokens = 8192
+			}
 			if strings.HasPrefix(prompt, rewritePrompt) || strings.HasPrefix(prompt, condensePrompt) || strings.HasPrefix(prompt, episodeMemoryPrompt) {
 				params["reasoning_effort"] = "low"
 				maxTokens = 6144
@@ -168,7 +175,7 @@ func (r *router) complete(ctx context.Context, id, prompt, path string) (string,
 	}
 	out := result.Choices[0].Message.Content
 	if json.Valid([]byte(out)) {
-		if err := os.WriteFile(path, []byte(out), 0600); err != nil {
+		if err := writeResponse(path, []byte(out)); err != nil {
 			return "", err
 		}
 	}
@@ -717,13 +724,47 @@ func run(ctx context.Context, r *router) error {
 	read := flag.Bool("read", false, "answer each question independently from prepared contexts")
 	grade := flag.Bool("judge", false, "grade the five saved answer sets, or one method with -kib or -mode sources")
 	limit := flag.Int("limit", 0, "questions per history for -read, -compose or -facts (10 by default for experiments)")
-	dataset := flag.String("dataset", "locomo", "locomo, oracle, convo or actions")
+	dataset := flag.String("dataset", "locomo", "locomo, oracle, convo, actions longmemeval or precision")
 	only := flag.String("only", "", "comma-separated history IDs for a QA subset")
-	variants := []string{"library", "control", "speaker", "lexical", "dates", "both", "multihop", "captions", "factvectors", "entities", "relations", "diversify", "aggregate", "second", "atomic", "consolidated", "episode-memory", "fact-only", "raw-only", "raw-lexical", "raw-neighbors", "raw-both", "raw-chunks", "raw-fused", "raw-speaker", "raw-context", "raw-extract", "raw-route", "raw-combined", "raw-pack-selective", "raw-pack-sentences", "raw-pack-pairs", "raw-pack-simple", "raw-pack-duo", "raw-pack-all", "raw-next-pool", "raw-next-reader", "raw-next-adaptive", "raw-next-expand", "raw-next-all", "raw-next-window", "raw-next-caption", "raw-next-synthesis", "raw-next-joint", "raw-next-preserve", "raw-next-plan-expand", "raw-next-plan-split", "raw-next-plan-dates", "raw-next-plan-recall", "raw-next-plan-all", "raw-next-sentence-rank", "raw-next-sentence-excerpt", "raw-next-sentence-both", "raw-next-sentence-gate", "raw-next-unit-sentence", "raw-next-unit-logical", "raw-next-unit-filter", "raw-next-unit-select", "raw-next-unit-dual", "raw-next-unit-decide", "raw-next-unit-adjacent", "raw-next-unit-centroid", "raw-next-unit-adaptive", "raw-next-unit-retain", "raw-next-unit-message", "raw-next-unit-late", "raw-next-unit-spans", "raw-next-unit-partition", "raw-next-unit-window", "raw-next-unit-derived", "raw-next-unit-long", "raw-next-unit-small", "raw-next-unit-derived-small", "raw-next-unit-q4-256", "raw-next-unit-q8-256", "raw-next-unit-q4-512", "raw-next-unit-q8-512", "raw-next-unit-q4-m1024", "raw-next-unit-q4-m2048", "raw-next-unit-q4-m4096"}
-	trialBatch := flag.Int("trial-batch", -1, "full focus trial: 1-5 (1-20 for raw-next-preserve) for disjoint batches or 0 for all questions from cache")
-	experiment := flag.String("focus-trial", "", "paired 8 KiB trial: "+strings.Join(variants, ", "))
+	variants := []string{"lang-build", "probe-langbase", "probe-neutral", "probe-uax", "probe-spread", "probe-simple", "probe-gate-question", "probe-gate-notes", "probe-gate-evidence", "probe-calendar", "probe-prepare", "probe-prompt", "probe-route", "probe-retry", "probe-select", "probe-pair", "probe-terra", "probe-cross", "probe-dialogue", "probe-mmr", "probe-time", "probe-extract", "probe-fan", "library", "memori-facts", "memori-context", "memori-full", "memori-chunks", "control", "speaker", "lexical", "dates", "both", "multihop", "captions", "factvectors", "entities", "relations", "diversify", "aggregate", "second", "atomic", "consolidated", "episode-memory", "fact-only", "raw-only", "raw-lexical", "raw-neighbors", "raw-both", "raw-chunks", "raw-fused", "raw-speaker", "raw-context", "raw-extract", "raw-route", "raw-combined", "raw-pack-selective", "raw-pack-sentences", "raw-pack-pairs", "raw-pack-simple", "raw-pack-duo", "raw-pack-all", "raw-next-pool", "raw-next-reader", "raw-next-adaptive", "raw-next-expand", "raw-next-all", "raw-next-window", "raw-next-caption", "raw-next-synthesis", "raw-next-joint", "raw-next-preserve", "raw-next-plan-expand", "raw-next-plan-split", "raw-next-plan-dates", "raw-next-plan-recall", "raw-next-plan-all", "raw-next-sentence-rank", "raw-next-sentence-excerpt", "raw-next-sentence-both", "raw-next-sentence-gate", "raw-next-unit-sentence", "raw-next-unit-logical", "raw-next-unit-filter", "raw-next-unit-select", "raw-next-unit-dual", "raw-next-unit-decide", "raw-next-unit-adjacent", "raw-next-unit-centroid", "raw-next-unit-adaptive", "raw-next-unit-retain", "raw-next-unit-message", "raw-next-unit-late", "raw-next-unit-spans", "raw-next-unit-partition", "raw-next-unit-window", "raw-next-unit-derived", "raw-next-unit-long", "raw-next-unit-small", "raw-next-unit-derived-small", "raw-next-unit-q4-256", "raw-next-unit-q8-256", "raw-next-unit-q4-512", "raw-next-unit-q8-512", "raw-next-unit-q4-m1024", "raw-next-unit-q4-m2048", "raw-next-unit-q4-m4096"}
+	trialBatch := flag.Int("trial-batch", -1, "full focus trial: 1-5 (1-10 for Memori and vector width trials, 1-20 for raw-next-preserve, 1-24 for assoc-label) for disjoint batches or 0 for all questions from cache")
+	retryTrials := []string{"structured-retry", "retry-completeness", "retry-complement", "retry-aggregate", "retry-combined", "retry-preserve", "retry-facets", "retry-fusion", "retry-volume", "retry-reason", "retry-check", "retry-anchor", "retry-panel", "retry-ground", "retry-count", "retry-match", "retry-cascade", "retry-route", "retry-adaptive"}
+	experiment := flag.String("focus-trial", "", "paired 8 KiB trial: "+strings.Join(variants, ", ")+", "+strings.Join(retryTrials, ", "))
 	challenge := flag.String("challenge", "", "run a diagnostic: oracle, oracle-multihop, adjacent, terra, audit, turns, sentences, semantic, parent, reader, probes, localize, compact, validation")
+	language := flag.String("language", "", "language trial fixture: en, zh or mlqa")
+	out := flag.String("bench-output", "", "write structured trial scores separately from control fixtures")
 	flag.Parse()
+	r.benchOutput = *out
+	if *dataset == "precision" || *dataset == "precision-plain" || *dataset == "supportbench" {
+		if !(*spend >= 0 && *spend < .1) || *kib != 8 {
+			return errors.New("retrieval benchmarks require -kib 8 and -budget below .10")
+		}
+		r.limit = int64(*spend * 1e9)
+		if *dataset == "supportbench" {
+			return r.support(ctx, *trialBatch)
+		}
+		return r.precision(ctx, *dataset == "precision-plain", *read)
+	}
+	if slices.Contains(retryTrials, *experiment) {
+		if !*read || !*direct || *kib != 8 || !(*spend >= 0 && *spend < .10) {
+			return errors.New("use -read -openai -kib 8 and a budget below $0.10")
+		}
+		r.limit = int64(*spend * 1e9)
+		return r.structuredRetry(ctx, *dataset, *trialBatch, *experiment, *out)
+	}
+	if *dataset == "longmemeval" {
+		if !(*spend >= 0 && *spend <= 0.10) || *kib != 8 || *prepare == *read || *trialBatch < 0 || (*read && !*direct) {
+			return errors.New("use -kib 8 -trial-batch N -budget 0..0.10 and either -prepare or -read -openai")
+		}
+		r.limit = int64(*spend * 1e9)
+		return r.longMemEval(ctx, *trialBatch, *prepare)
+	}
+	variants = append(variants, "assoc-vet", "assoc-diverse", "assoc-label", "assoc-build", "assoc-prune", "assoc-retain", "probe-retain", "probe-pruned", "probe-type", "probe-density", "probe-protodensity", "probe-guarded", "probe-aware", "probe-synthetic", "probe-prototype", "probe-semantic", "probe-adjacency", "probe-activation", "probe-typed", "probe-combined")
+	languageTrial := slices.Contains([]string{"lang-build", "probe-langbase", "probe-neutral", "probe-uax", "probe-spread", "probe-simple"}, *experiment)
+	if languageTrial != (*language != "") || languageTrial && !slices.Contains([]string{"en", "zh", "mlqa"}, *language) {
+		return errors.New("language trials require -language en, zh or mlqa")
+	}
+
 	if *trialBatch < -1 || *trialBatch > trialBatches(*experiment) || (*trialBatch >= 0 && (*experiment == "" || *limit != 0 || (*trialBatch == 0 && *spend != 0))) {
 		return fmt.Errorf("use -trial-batch 1..%d with -focus-trial and no -limit, or batch 0 with -budget 0", trialBatches(*experiment))
 	}
@@ -824,6 +865,9 @@ func run(ctx context.Context, r *router) error {
 	default:
 		return errors.New("unknown dataset")
 	}
+	if *language == "zh" || *language == "mlqa" {
+		path = ".locomo/lang/" + *language + ".json"
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -831,6 +875,11 @@ func run(ctx context.Context, r *router) error {
 	var samples []sample
 	if err := json.Unmarshal(data, &samples); err != nil {
 		return err
+	}
+	if *language != "" && *language != "en" {
+		for i := range samples {
+			samples[i].ID = *language + "-" + samples[i].ID
+		}
 	}
 	if *only != "" {
 		if !*prepare && !*read && !*grade && !*facts && !(*decisions && *mode == "sentences") {
@@ -850,6 +899,28 @@ func run(ctx context.Context, r *router) error {
 	}
 	if err := os.MkdirAll(".locomo", 0700); err != nil {
 		return err
+	}
+	assocBuild := *experiment == "assoc-build" || *experiment == "assoc-prune" || *experiment == "assoc-retain"
+	if assocBuild && (!*semantic || *trialBatch != 0) {
+		return errors.New("association replay needs cached Qwen and batch 0")
+	}
+	if *experiment == "assoc-vet" || *experiment == "assoc-diverse" {
+		return r.vetExamples(ctx, *trialBatch, *experiment == "assoc-diverse")
+	}
+	if *experiment == "assoc-label" && *trialBatch == 1 {
+		if _, err := r.batch(ctx, kinds); err != nil {
+			return err
+		}
+	}
+	if *experiment == "assoc-label" {
+		return r.assocLabels(ctx, samples, *trialBatch)
+	}
+	if *experiment == "probe-prepare" {
+		if *spend != 0 || *trialBatch != 0 {
+			return errors.New("probe preparation requires -budget 0 -trial-batch 0")
+		}
+	} else if strings.HasPrefix(*experiment, "probe-") {
+		return r.probe(ctx, samples, *experiment, *trialBatch)
 	}
 	if *challenge != "" {
 		return r.runChallenge(ctx, samples, *challenge)
@@ -904,7 +975,8 @@ func run(ctx context.Context, r *router) error {
 	var counts, retained []int
 	raw := strings.HasPrefix(*experiment, "raw-")
 	consolidated := *experiment == "consolidated" || *experiment == "episode-memory" || *experiment == "fact-only"
-	r.lunaFlex = *experiment == "library" || raw || consolidated || *experiment == "speaker"
+	library := assocBuild || *experiment == "lang-build" || *experiment == "probe-prepare" || *experiment == "library" || strings.HasPrefix(*experiment, "memori-")
+	r.lunaFlex = library || raw || consolidated || *experiment == "speaker"
 	if raw {
 		retained = make([]int, len(samples))
 	} else if consolidated {
@@ -946,6 +1018,9 @@ func run(ctx context.Context, r *router) error {
 			group.SetLimit(1)
 		}
 	}
+	if *experiment == "probe-prepare" {
+		group.SetLimit(1)
+	}
 	if *dataset == "actions" {
 		group.SetLimit(4)
 	}
@@ -969,8 +1044,9 @@ func run(ctx context.Context, r *router) error {
 			cfg := cfg
 			modelEmbed := embedder(embed)
 			prefix := ""
+			var warm map[string][]float32
 			if *semantic {
-				warm := make(map[string][]float32)
+				warm = make(map[string][]float32)
 				modelEmbed = r.semantic(warm)
 				if dev {
 					trials[i].router, trials[i].cache = r, warm
@@ -991,8 +1067,8 @@ func run(ctx context.Context, r *router) error {
 			var baseline *table.Table
 			size := 20
 			name := fmt.Sprintf("episodes%d", i)
-			if *experiment == "library" {
-				verdicts[i], err = r.libraryTrial(ctx, s, store, name, modelEmbed, *limit, *trialBatch)
+			if library {
+				verdicts[i], err = r.libraryTrial(ctx, s, store, name, warm, *experiment, *limit, *trialBatch)
 				return err
 			}
 			if strings.HasPrefix(*experiment, "raw-") {
@@ -1082,6 +1158,13 @@ func run(ctx context.Context, r *router) error {
 	if err := group.Wait(); err != nil {
 		return err
 	}
+	if assocBuild {
+		fmt.Printf("Table bytes=%d\n", storedBytes(server))
+		return nil
+	}
+	if *experiment == "lang-build" || *experiment == "probe-prepare" {
+		return nil
+	}
 	if *experiment != "" {
 		if strings.HasPrefix(*experiment, "raw-") {
 			total := 0
@@ -1147,8 +1230,14 @@ func credential(name string) string {
 	return ""
 }
 func main() {
+	db, err := openResponses()
+	if err != nil {
+		log.Fatal(err)
+	}
+	responses = db
 	r := router{key: credential("OPENROUTER")}
-	err := run(context.Background(), &r)
+	err = run(context.Background(), &r)
+	err = errors.Join(err, db.Close())
 	fmt.Printf("%s batches=%d tokens=%d cost=$%.8f\n", qwen, r.batches, r.tokens, r.embeddingCost)
 	fmt.Printf("%s calls=%d cost=$%.6f\n", model, r.calls, r.cost)
 	if r.terraCalls > 0 {

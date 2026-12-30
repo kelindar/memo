@@ -1,0 +1,67 @@
+package memo
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+)
+
+func (b *Bank) SelectSentences() error {
+	labels, err := readLabels(false)
+	b.selected = labels
+	return err
+}
+
+// Store one original ordinal per embedded sentence in the chunk blob.
+func selectParts(parts []string, labels map[string]byte) ([]string, []byte, error) {
+	if len(parts) > 255 {
+		return nil, nil, fmt.Errorf("too many sentences")
+	}
+	var positions []byte
+	var kept []string
+	for i, p := range parts {
+		label, ok := labels[p]
+		if !ok {
+			return nil, nil, fmt.Errorf("unlabeled sentence")
+		}
+		if label != 8 {
+			positions = append(positions, byte(i))
+			kept = append(kept, p)
+		}
+	}
+	return kept, positions, nil
+}
+
+func (b *Bank) CheckVerbatim(ctx context.Context, pages [][]Message) (int, error) {
+	total := 0
+	for i, page := range pages {
+		for _, m := range page {
+			row, err := b.rows.Read(ctx, "m:"+url.PathEscape(m.ID))
+			if err != nil {
+				return 0, err
+			}
+			got, stream, err := readMessage(row)
+			if err != nil || got.ID != m.ID || got.Text != m.Text || got.Speaker != m.Speaker || !got.At.Equal(m.At) || stream != fmt.Sprintf("session_%d", i+1) {
+				return 0, fmt.Errorf("verbatim mismatch %s", m.ID)
+			}
+			data, _ := row.Get[[]byte]("chunks")
+			_, ids, err := selectParts(sentences(m.Text), b.selected)
+			if err != nil {
+				return 0, err
+			}
+			if len(ids) == 0 {
+				if len(data) > 0 {
+					return 0, fmt.Errorf("unexpected chunks for %s", m.ID)
+				}
+				b.lexical = append(b.lexical, candidate{message: got, stream: stream, hi: len(sentences(m.Text))})
+			} else if len(data) < 1+len(ids) || int(data[0]) != len(ids) || string(data[1:1+len(ids)]) != string(ids) {
+				return 0, fmt.Errorf("bad ordinals %s", m.ID)
+			}
+			total += len(ids)
+		}
+	}
+	if total != b.inputCount {
+		return 0, fmt.Errorf("unexpected embedding count")
+	}
+	return total, nil
+}

@@ -1,0 +1,105 @@
+package memo
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestAssociations(t *testing.T) {
+	t.Run("prototypes without decision files", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		centers := make([][]float32, 9)
+		for i := range centers {
+			centers[i] = make([]float32, messageDims)
+			centers[i][i] = 1
+		}
+		bank := Bank{cfg: Config{Dims: messageDims, Embedder: EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
+			require.Equal(t, []string{"Jo: Hello.\n", "Jo: I like tea.\n"}, texts)
+			return [][]float32{centers[8], centers[1]}, nil
+		})}}
+		pages := [][]Message{{{ID: "m", Speaker: "Jo", Text: "Hello. I like tea."}}}
+		idx, err := bank.associationIndex(t.Context(), pages, centers, true)
+		require.NoError(t, err)
+		require.Equal(t, []byte{8, 1}, idx["m"].labels)
+		require.Empty(t, idx["m"].nodes)
+		require.True(t, clearFiller(centers[8], centers))
+		close := slices.Clone(centers[8])
+		close[1] = .99
+		require.False(t, clearFiller(close, centers))
+	})
+	t.Run("keep relevant or tied filler", func(t *testing.T) {
+		query := make([]float32, messageDims)
+		query[0] = 1
+		low := make([]float32, messageDims)
+		low[0] = -1
+		mid := make([]float32, messageDims)
+		mid[1] = 1
+		idx := assocIndex{}
+		var hits []candidate
+		for i := range 17 {
+			id := fmt.Sprint(i)
+			m := Message{ID: id, Speaker: "Jo", Text: "Low. Tie. High. Fact.", At: time.Unix(int64(i), 0)}
+			idx[id] = &assocTurn{text: sentences(m.Text), guarded: []byte{8, 8, 8, 1}, vectors: [][]float32{low, mid, query, mid}}
+			hits = append(hits, candidate{message: m, hi: 4})
+		}
+		require.Zero(t, idx.medianSimilarity(hits, query))
+		got := idx.rerank(hits, nil, []string{"aware"}, query, 0, 0)
+		require.Contains(t, got, "Jo: Tie. High. Fact.")
+		require.Contains(t, got, "Jo: Low. Tie. High. Fact.")
+	})
+	t.Run("deduplicate only near matches", func(t *testing.T) {
+		q := make([]float32, messageDims)
+		q[0] = 1
+		off := slices.Clone(q)
+		off[1] = .1
+		different := make([]float32, messageDims)
+		different[1] = 1
+		require.Equal(t, []byte{8, 0, 0}, redundantLabels([][]float32{off, q, different}, q))
+		require.Equal(t, []byte{0}, redundantLabels([][]float32{different}, q))
+	})
+	t.Run("independent votes", func(t *testing.T) {
+		idx := assocIndex{}
+		var hs []candidate
+		for i := range 13 {
+			id := fmt.Sprint(i)
+			idx[id] = &assocTurn{nodes: map[int]*assocNode{0: {kind: 1}}, near: []assocLink{{dst: "adj", weight: 0.5}}}
+			if i == 0 || i == 1 || i == 12 {
+				idx[id].nodes[0].links = []assocLink{{dst: "event", weight: 0.9, kind: 2}, {dst: "generic", weight: 0.9, kind: 8}}
+			}
+			hs = append(hs, candidate{message: Message{ID: id}})
+		}
+		require.Equal(t, 0.9, idx.spread(hs, "semantic")["event"])
+		require.InDelta(t, 1.7, idx.spread(hs, "activation")["event"], 1e-6)
+		require.Equal(t, map[string]float64{"adj": 0.5}, idx.spread(hs, "adjacency"))
+		weights := idx.spread(hs, "typed")
+		require.Greater(t, weights["event"], weights["generic"])
+	})
+	t.Run("only compress tail", func(t *testing.T) {
+		idx := assocIndex{}
+		var hs []candidate
+		for i := range 18 {
+			id := fmt.Sprint(i)
+			m := Message{ID: id, Text: "Hello. Fact " + id + ".", Speaker: "Jo", At: time.Unix(int64(i), 0)}
+			idx[id] = &assocTurn{text: sentences(m.Text), labels: []byte{8, 2}}
+			hs = append(hs, candidate{message: m, lo: 0, hi: 2})
+		}
+		idx["17"].labels[1] = 8
+		for _, t := range idx {
+			t.guarded = t.labels
+		}
+		original := slices.Clone(hs)
+		text := idx.rerank(hs, nil, []string{"density"}, nil, 0, 0)
+		require.Contains(t, text, "Jo: Hello. Fact 15.")
+		require.Contains(t, text, "Jo: Fact 16.")
+		require.NotContains(t, text, "Fact 17.")
+		require.Equal(t, original, hs)
+		protected := idx.rerank(hs, nil, []string{"guarded"}, nil, 0, 0)
+		require.Contains(t, protected, "Jo: Hello. Fact 17.")
+		require.Contains(t, protected, "Jo: Fact 16.")
+	})
+}

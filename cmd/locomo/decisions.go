@@ -74,8 +74,10 @@ func (r *router) route(ctx context.Context, question, answer, mode string) (stri
 	if answer != "" {
 		path = strings.TrimSuffix(path, ".json") + ".route"
 	}
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := readResponse(path); err == nil {
 		return string(data), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	var result decision
 	if err := r.post(ctx, "decisions", body, &result, lunaRates.reserve(len(body), 0), &result.Cost); err != nil {
@@ -94,7 +96,7 @@ func (r *router) route(ctx context.Context, question, answer, mode string) (stri
 	if err != nil {
 		return "", err
 	}
-	return name, os.WriteFile(path, []byte(name), 0600)
+	return name, writeResponse(path, []byte(name))
 }
 
 func (result decision) packing() (string, error) {
@@ -266,7 +268,7 @@ func (r *router) rankTurns(ctx context.Context, query string, rows []memo.Episod
 	return result.order(rows[:len(questions)])
 }
 
-func (r *router) predicates(ctx context.Context, input string, questions []map[string]string) (decision, error) {
+func (r *router) predicates(ctx context.Context, input string, questions any) (decision, error) {
 	var result decision
 	body, err := json.Marshal(map[string]any{"model": "gpt-6-luna", "input": input, "questions": questions})
 	if err != nil {
@@ -274,7 +276,7 @@ func (r *router) predicates(ctx context.Context, input string, questions []map[s
 	}
 	path := cachePath("decisions", string(body))
 
-	data, err := os.ReadFile(path)
+	data, err := readResponse(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &result.Answers); err != nil {
 			return result, err
@@ -293,7 +295,7 @@ func (r *router) predicates(ctx context.Context, input string, questions []map[s
 		if err != nil {
 			return result, err
 		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
+		if err := writeResponse(path, data); err != nil {
 			return result, err
 		}
 	}

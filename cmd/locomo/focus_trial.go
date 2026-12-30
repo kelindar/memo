@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kelindar/memo"
+	routing "github.com/kelindar/memo/internal/reader"
 	"github.com/kelindar/table"
 )
 
@@ -32,6 +33,15 @@ const calendarRule = "For each event note the speaker, mention date and event da
 const joinRule = "For multi-part questions, collect all relevant episodes for the target person across dates. Link replies, pronouns and renamed items to the right subject using nearby context. Check each requested part against that evidence, remove duplicates, and return the complete set concisely. Do not transfer another speaker's experiences.\n"
 
 func trialBatches(variant string) int {
+	if variant == "assoc-label" {
+		return 24
+	}
+	if variant == "probe-terra" {
+		return 100
+	}
+	if strings.HasPrefix(variant, "probe-") || strings.HasPrefix(variant, "memori-") {
+		return 10
+	}
 	switch variant {
 	case "raw-next-unit-derived", "raw-next-unit-long", "raw-next-unit-small", "raw-next-unit-derived-small", "raw-next-unit-q4-256", "raw-next-unit-q8-256", "raw-next-unit-q4-512", "raw-next-unit-q8-512", "raw-next-unit-q4-m1024", "raw-next-unit-q4-m2048", "raw-next-unit-q4-m4096":
 		return 10
@@ -275,7 +285,9 @@ func trialEvidence(ctx context.Context, rows *table.Table, vector []float32, que
 }
 
 // Score the original message and compact fact as one document.
-func addKeywords(lex []candidate, names []string) {
+func addKeywords(lex []candidate, names []string) { rankKeywords(lex, names, len(lex), .35) }
+
+func rankKeywords(lex []candidate, names []string, limit int, weight float64) {
 	df := map[string]int{}
 	for _, w := range names {
 		df[w] = 0
@@ -308,9 +320,9 @@ func addKeywords(lex []candidate, names []string) {
 		}
 	}
 	slices.SortStableFunc(rr, func(i, j int) int { return cmp.Compare(scoresLex[j], scoresLex[i]) })
-	for rank, i := range rr {
+	for rank, i := range rr[:min(limit, len(rr))] {
 		if scoresLex[i] > 0 {
-			lex[i].score += .35 / float64(61+rank)
+			lex[i].score += weight / float64(61+rank)
 		}
 	}
 }
@@ -374,7 +386,8 @@ func packSelected(hits []candidate, named bool, remaining int, lexical, weekdays
 }
 
 // Replay the public API while preserving the original Qwen batch cache keys.
-func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store, name string, embed embedder, n, batch int) ([]verdict, error) {
+func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store, name string, warm map[string][]float32, variant string, n, batch int) ([]verdict, error) {
+	embed := r.semantic(warm)
 	var pages [][]memo.Message
 	var lines []string
 	known := map[string]string{}
@@ -396,44 +409,163 @@ func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store,
 			return nil, err
 		}
 	}
+	if n == 0 {
+		n = 20
+	}
+	size := 8192
+	var sessions []augSession
+	if strings.HasPrefix(variant, "memori-") {
+		var err error
+		sessions, err = loadAugmented(s)
+		if err != nil {
+			return nil, err
+		}
+		if variant != "memori-chunks" {
+			return r.factTrial(ctx, s, embed, sessions, variant, n, batch)
+		}
+		size = 6144
+	}
 	if _, err := embed(ctx, lines); err != nil {
 		return nil, err
+	}
+	if variant == "assoc-prune" {
+		data, err := os.ReadFile(".locomo/assoc/labels-false.json")
+		if err != nil {
+			return nil, err
+		}
+		var labels map[string]byte
+		if err = json.Unmarshal(data, &labels); err != nil {
+			return nil, err
+		}
+		for i, page := range pages {
+			pages[i], err = pruneMessages(page, labels)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	var evidence, question string
 	reader := memo.GenerateFunc(func(ctx context.Context, prompt string) (string, error) {
 		if question == "" {
 			return "", errors.New("unexpected generation during ingestion")
 		}
-		var ok bool
-		evidence, ok = strings.CutPrefix(prompt, trialPrompt)
+		text, ok := strings.CutPrefix(prompt, routing.Read)
 		if !ok {
-			return "", errors.New("unexpected library reader prompt")
+			return r.generate(ctx, prompt)
 		}
-		evidence, ok = strings.CutSuffix(evidence, "\nQuestion: "+question)
+		evidence, ok = strings.CutSuffix(text, "\nQuestion: "+question)
 		if !ok || len(evidence) > 8192 {
 			return "", errors.New("invalid library evidence")
 		}
+		if variant == "memori-chunks" {
+			evidence = addSummaries(evidence, sessions)
+			prompt = routing.Read + evidence + "\nQuestion: " + question
+		}
 		return r.generate(ctx, prompt)
 	})
-	bank, err := memo.Open(ctx, store, name, memo.Config{Generator: reader, Embedder: embed, Dims: dims})
+	width := dims
+	if variant == "library" {
+		width = 512
+		embed = r.liveEmbed(warm)
+	}
+	bank, err := memo.Open(ctx, store, name, memo.Config{Generator: reader, Embedder: embed, Dims: width})
 	if err != nil {
 		return nil, err
+	}
+	if variant == "assoc-retain" {
+		selector, ok := any(bank).(interface{ SelectSentences() error })
+		if !ok {
+			return nil, errors.New("build with selective overlay")
+		}
+		if err := selector.SelectSentences(); err != nil {
+			return nil, err
+		}
 	}
 	for i, page := range pages {
 		if err := bank.Record(ctx, fmt.Sprintf("session_%d", i+1), page); err != nil {
 			return nil, err
 		}
 	}
-	if n == 0 {
-		n = 20
+	if variant == "assoc-retain" || variant == "assoc-prune" {
+		name := "pruned"
+		if variant == "assoc-retain" {
+			name = "retain"
+		}
+		return nil, filteredPackets(ctx, bank, s, pages, name)
 	}
-	indices, tag := trialIndices(s, n, batch, trialBatches("library"))
+	if variant == "assoc-build" {
+		probe, ok := any(bank).(interface {
+			Associations(context.Context, string, []string, [][]memo.Message, [][]float32) error
+		})
+		if !ok {
+			return nil, errors.New("build with association overlay")
+		}
+		var prompts [][]float32
+		switch source := os.Getenv("ASSOC_CENTERS"); source {
+		case "":
+			prompts, err = embed(ctx, kinds)
+		case "redundancy":
+		case "centroid16", "centroid128", "centroid1000", "synthetic", "diverse":
+			var all map[string][][]float32
+			var data []byte
+			data, err = os.ReadFile(".locomo/assoc/" + source + ".centers")
+			if err == nil {
+				err = json.Unmarshal(data, &all)
+			}
+			prompts = all[s.ID]
+			if err == nil && (len(prompts) < 2 || len(prompts) > 9) {
+				return nil, fmt.Errorf("invalid centers for %s", s.ID)
+			}
+			for _, v := range prompts {
+				if len(v) != 512 {
+					return nil, fmt.Errorf("wrong prototype dimensions")
+				}
+			}
+		default:
+			return nil, fmt.Errorf("unknown prototype source %q", source)
+		}
+		if err != nil {
+			return nil, err
+		}
+		questions := make([]string, len(s.QA))
+		for i, q := range s.QA {
+			questions[i] = q.Question
+		}
+		return nil, probe.Associations(ctx, s.ID, questions, pages, prompts)
+	}
+	if variant == "lang-build" {
+		bank, ok := any(bank).(interface {
+			LanguagePackets(context.Context, string, []string) error
+		})
+		if !ok {
+			return nil, errors.New("build with the language overlay")
+		}
+		questions := make([]string, len(s.QA))
+		for i, q := range s.QA {
+			questions[i] = q.Question
+		}
+		return nil, bank.LanguagePackets(ctx, s.ID, questions)
+	}
+	if variant == "probe-prepare" {
+		probe, ok := any(bank).(interface {
+			Probes(context.Context, string, []string, [][]memo.Message) error
+		})
+		if !ok {
+			return nil, errors.New("build the runner with -overlay=cmd/locomo/probes/overlay.json")
+		}
+		questions := make([]string, len(s.QA))
+		for i, q := range s.QA {
+			questions[i] = q.Question
+		}
+		return nil, probe.Probes(ctx, s.ID, questions, pages)
+	}
+	indices, tag := trialIndices(s, n, batch, trialBatches(variant))
 	var results []verdict
 	var trace []trialTrace
 	for _, i := range indices {
 		q := s.QA[i]
 		question = q.Question
-		a, err := bank.Answer(ctx, question, 8192)
+		a, err := bank.Answer(ctx, question, size)
 		if err != nil {
 			return nil, fmt.Errorf("%s/%d: %w", s.ID, i, err)
 		}
@@ -444,5 +576,15 @@ func (r *router) libraryTrial(ctx context.Context, s sample, store *table.Store,
 		results = append(results, verdict{s.ID, i, q.Category, correct})
 		trace = append(trace, trialTrace{i, evidence, a})
 	}
-	return saveTrial(s, "library", tag, trace, results)
+	if r.benchOutput != "" {
+		data, err := json.Marshal(struct {
+			Trace  []trialTrace
+			Scores []verdict
+		}{trace, results})
+		if err != nil {
+			return nil, err
+		}
+		return results, os.WriteFile(fmt.Sprintf("%s-%s.json", r.benchOutput, s.ID), data, 0600)
+	}
+	return saveTrial(s, variant, tag, trace, results)
 }

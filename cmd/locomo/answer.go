@@ -27,7 +27,7 @@ func readPrompt(records, q string) string {
 func cachedAttempt(id, prompt, repair string) (string, int) {
 	for i := range 3 {
 		candidate := prompt + strings.Repeat(repair, i)
-		if _, err := os.Stat(cachePath(id, candidate)); err == nil {
+		if _, err := readResponse(cachePath(id, candidate)); err == nil {
 			return candidate, i
 		}
 	}

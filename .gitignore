@@ -1,3 +1,4 @@
 .env
 /locomo10.json
 /.locomo/
+__pycache__/

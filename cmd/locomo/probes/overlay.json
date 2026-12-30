@@ -1,0 +1,7 @@
+{
+  "Replace": {
+    "probe_overlay.go": "cmd/locomo/probes/overlay.go.txt",
+    "probe_overlay_test.go": "cmd/locomo/probes/overlay_test.go.txt",
+    "focus.go": ".locomo/probes/legacy.txt"
+  }
+}

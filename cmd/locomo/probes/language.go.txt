@@ -1,0 +1,70 @@
+package memo
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rivo/uniseg"
+)
+
+var useUnicode = os.Getenv("LANG_UAX") == "1"
+
+func UnicodeSentences(text string) []string {
+	var parts []string
+	state := -1
+	for len(text) > 0 {
+		var part string
+		part, text, state = uniseg.FirstSentenceInString(text, state)
+		if part = strings.TrimSpace(part); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func (b *Bank) LanguagePackets(ctx context.Context, id string, questions []string) error {
+	type row struct {
+		Index    int
+		Evidence string
+		Micros   int64
+	}
+	names := []string{"langbase", "neutral", "spread"}
+	if useUnicode {
+		names = []string{"uax", "simple"}
+	}
+	packets := map[string][]row{}
+	for i, q := range questions {
+		start := time.Now()
+		hits, err := b.languageRank(ctx, q)
+		if err != nil {
+			return err
+		}
+		words := terms(q)
+		rank := time.Since(start)
+		for j := range names {
+			hs := slices.Clone(hits)
+			start := time.Now()
+			routePolicy(hs, words, j)
+			e := packMessages(hs, words, 8192)
+			if len(e) == 0 || len(e) > 8192 {
+				return fmt.Errorf("bad evidence %s/%d", id, i)
+			}
+			packets[names[j]] = append(packets[names[j]], row{i, e, (rank + time.Since(start)).Microseconds()})
+		}
+	}
+	for name, rows := range packets {
+		data, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(".locomo/probes/probe-"+name+"-"+id+".json", data, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
