@@ -1,5 +1,32 @@
 # Memory benchmark results
 
+## Role-independent packing at 8 KiB
+
+Memo now keeps the first three ranked hits eligible for verbatim inclusion. Starting with hit four, text longer than one-sixteenth of the original budget uses its best matching chunk. The existing named-speaker window, chronological rendering and final byte limit still apply. The 512-byte threshold at 8 KiB is a selection rule. A chunk may be longer. No speaker labels are reserved.
+
+| Packing rule after rank three | LongMemEval-S correct | Accuracy | All marked turns in full / 470 | LoCoMo correct |
+|---|---:|---:|---:|---:|
+| Original packing | 401/500 | 80.2% | 367 | 1,610/1,986 |
+| Assistant label | 427/500 | 85.4% | 392 | — |
+| Speaker exceeds half the budget across top 16 | 427/500 | 85.4% | 390 | 1,610/1,986 |
+| Speaker averages over 512 bytes across top 16 | 427/500 | 85.4% | 388 | 1,610/1,986 |
+| **Individual message over 512 bytes** | **431/500** | **86.2%** | 386 | **1,610/1,986** |
+
+The adopted rule gained 45 answers and lost 15 against the original. Against the assistant-specific experiment it gained five and lost one. These are exploratory comparisons on the same questions used to choose the rule. The four-answer advantage over the role-specific version is small. Both speaker aggregates produced the same per-question grades as the role-specific experiment. All three generalizations produced byte-identical LoCoMo evidence to the original on every question. Overall accuracy stayed at 81.07%, including adversarial cases, and standard accuracy at 1,207/1,540 (78.38%).
+
+| LongMemEval-S category | Original | Adopted | Gained | Lost |
+|---|---:|---:|---:|---:|
+| Multi-session | 87/133 | 103/133 | 21 | 5 |
+| Temporal | 99/133 | 112/133 | 18 | 5 |
+| User | 65/70 | 65/70 | 0 | 0 |
+| Assistant | 55/56 | 54/56 | 0 | 1 |
+| Preferences | 22/30 | 25/30 | 5 | 2 |
+| Knowledge updates | 73/78 | 72/78 | 1 | 2 |
+
+Mean LongMemEval-S evidence fell from 1,746 to 1,742 tokens, with a peak of 8,192 bytes. The production replay matched all 500 frozen evidence packets, answers and grades, with 13.14 ms median and 21.58 ms p95 cached retrieval. The LoCoMo replay matched all control packets and used the cached reader and judge. The three generalizations together required 258 new direct OpenAI Luna Flex calls costing $0.026276, with a maximum of $0.001606 in any batch of 25. OpenRouter Qwen3 embeddings were fully cached. These are incremental costs, dependent on run order and existing caches.
+
+The control used Memo at commit `3b2208f`. Both benchmarks used the same Luna Flex reader and judge, Qwen3 embeddings, and 8,192-byte evidence limit across variants. The LongMemEval-S scores use a Luna judge and may differ from published evaluations with other judges.
+
 ## Message vector width with 512-dimensional Q4 chunks
 
 The library now uses 512 dimensions for both the VECTOR8 message index and the packed Q4 chunks. The runner tested wider message vectors by pooling longer prefixes of the same Qwen3 sentence embeddings over the original sentence ranges. The partitioner and Q4 chunk scorer always used 512 dimensions. All trials used 17,111 sentence inputs, 5,882 messages, 11,012 chunks and the same 8 KiB evidence budget.

@@ -32,13 +32,13 @@ To ask Memo to answer, supply a generator and call `bank.Answer(ctx, question, 8
 
 Set `Dims` to the provider's output width. Use a model whose leading dimensions work for retrieval. Memo uses up to 512 dimensions for both the VECTOR8 message vector and the Q4 chunk vectors. Each row holds the original text, one VECTOR8 search vector and one BLOB of compact chunk vectors. Use a fresh table for this schema. Earlier banks need to be reindexed from their original messages.
 
-Use one stream per conversation session. Page boundaries do not affect embeddings. Retrieval combines message, chunk and keyword rankings, favors named speakers and related turns, and uses the best matching chunk for lower-ranked results. See [storage and recovery](SPEC.md#storage-and-recovery) for retries and the row format.
+Use one stream per conversation session. Page boundaries do not affect embeddings. Retrieval combines message, chunk and keyword rankings, favors named speakers and related turns, and uses the best matching chunk for lower-ranked results. After the first three hits, messages longer than one-sixteenth of the evidence budget also use their best chunk, regardless of speaker. See [storage and recovery](SPEC.md#storage-and-recovery) for retries and the row format.
 
 `Recall` returns one original message per result.
 
 ## Answer accuracy
 
-The [public library replay](BENCHMARKS.md#public-library-replay) scored **1,607/1,986 (80.92%)** on text-only LoCoMo at 8 KiB, including adversarial questions. The 5,882 original messages produced 17,111 sentence embedding inputs and 11,012 stored chunks. No generator or Decisions calls were needed during ingestion.
+The [8 KiB packing comparison](BENCHMARKS.md#role-independent-packing-at-8-kib) scored **431/500 (86.2%)** on LongMemEval-S and **1,610/1,986 (81.07%)** on text-only LoCoMo, including adversarial questions. The 5,882 original messages produced 17,111 sentence embedding inputs and 11,012 stored chunks. No generator or Decisions calls were needed during ingestion.
 
 ```sh
 go run ./cmd/locomo -focus-trial library -trial-batch 0 -mode focused -kib 8 -read -openai -n 0 -budget 0

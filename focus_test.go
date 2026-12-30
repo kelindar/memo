@@ -40,6 +40,29 @@ func TestSpeakerCompression(t *testing.T) {
 	}
 }
 
+func TestLongMessageCompression(t *testing.T) {
+	for _, budget := range []int{4096, 8192} {
+		t.Run(fmt.Sprint(budget), func(t *testing.T) {
+			// Equal byte lengths must behave alike even with multibyte text.
+			exact := strings.Repeat("é", budget/32-4) + ". Detail"
+			long := "x" + exact
+			require.Len(t, exact, budget/16)
+			var hits []candidate
+			for i, text := range []string{long, long, long, long, exact} {
+				hits = append(hits, candidate{
+					message: Message{At: time.Unix(int64(i), 0).UTC(), Speaker: "Jo", Text: text},
+					lo:      1, hi: 2,
+				})
+			}
+			want := "[1970-01-01]\n" + strings.Repeat("Jo: "+long+"\n", 3) + "Jo: Detail\nJo: " + exact + "\n"
+			for _, query := range []string{"Jo", "Who"} {
+				assert.Equal(t, want, packMessages(hits, terms(query), budget))
+			}
+			assert.Equal(t, long, hits[3].message.Text)
+		})
+	}
+}
+
 func TestContext(t *testing.T) {
 	ctx := t.Context()
 	cfg := recordConfig()

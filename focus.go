@@ -121,6 +121,9 @@ func packMessages(hits []candidate, query []string, remaining int) string {
 		return slices.Contains(query, strings.ToLower(h.message.Speaker))
 	}
 	selective := slices.ContainsFunc(hits, named)
+	// Reserve room for other turns when a lower-ranked message exceeds
+	// an equal share of the original budget across the first 16 hits.
+	share := remaining / 16
 	days := map[string]bool{}
 	var messages []Message
 	for i, h := range hits {
@@ -133,7 +136,7 @@ func packMessages(hits []candidate, query []string, remaining int) string {
 		if selective {
 			full = i < 8 || i < 24 && named(h)
 		}
-		if !full {
+		if !full || i >= 3 && len(m.Text) > share {
 			m.Text = h.excerpt()
 		}
 		day := m.At.Format(time.DateOnly)
