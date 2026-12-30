@@ -249,42 +249,24 @@ func routeDialogue(hits []candidate, words []string) {
 	if len(words) == 0 {
 		return
 	}
-	pool := hits[:min(len(hits), 120)]
 	people := map[string]bool{}
 	for _, h := range hits {
 		if slices.Contains(words, strings.ToLower(h.message.Speaker)) {
 			people[h.message.Speaker] = true
 		}
 	}
-	temporal := words[0] == "when" || slices.Contains(words, "date") || slices.Contains(words, "year")
-	switch {
-	case temporal:
-		for i, h := range pool {
-			pool[i].score = float64(i + 30)
-			for _, w := range terms(h.message.Text) {
-				if slices.Contains([]string{"last", "next", "ago", "yesterday", "today", "tomorrow", "week", "month", "year", "since", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}, w) || w[0] >= '0' && w[0] <= '9' {
-					pool[i].score *= .65
-					break
-				}
-			}
-		}
-	case len(people) > 1:
-		counts := map[string]int{}
-		for i, h := range pool {
-			speaker := h.message.Speaker
-			pool[i].score = float64(counts[speaker])
-			counts[speaker]++
-		}
-	case aggregateQuery(words):
-		counts := map[string]int{}
-		for i, h := range pool {
-			session := h.stream
-			pool[i].score = float64(i + 10*counts[session])
-			counts[session]++
-		}
-	default:
+	if len(people) < 2 {
 		promoteTurns(hits, 4)
 		return
+	}
+
+	// Interleave speakers without changing the order within each speaker.
+	pool := hits[:min(len(hits), 120)]
+	counts := map[string]int{}
+	for i, h := range pool {
+		speaker := h.message.Speaker
+		pool[i].score = float64(counts[speaker])
+		counts[speaker]++
 	}
 	slices.SortStableFunc(pool, func(a, b candidate) int { return cmp.Compare(a.score, b.score) })
 	promoteTurns(hits, 8)
@@ -321,29 +303,4 @@ func sentences(text string) []string {
 		parts = append(parts, rest)
 	}
 	return parts
-}
-
-// Route counts, comparisons and likely plural noun phrases by wording alone.
-func aggregateQuery(words []string) bool {
-	if len(words) < 2 {
-		return false
-	}
-	if slices.Contains(words, "both") || slices.Contains(words, "and") {
-		return true
-	}
-	switch words[0] {
-	case "how":
-		return words[1] == "many"
-	case "list", "name":
-		return true
-	case "what", "which", "where", "who":
-	default:
-		return false
-	}
-	for _, word := range words[1:min(5, len(words))] {
-		if len(word) > 3 && word != "does" && word != "this" && strings.HasSuffix(word, "s") {
-			return true
-		}
-	}
-	return false
 }

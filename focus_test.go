@@ -89,3 +89,18 @@ func TestStreamNeighbors(t *testing.T) {
 	assert.Equal(t, "Bo", hits[1].message.Speaker)
 	assert.Equal(t, "Li", hits[2].message.Speaker)
 }
+func TestRouteDialogue(t *testing.T) {
+	for _, question := range []string{"when did Jo arrive", "how many visits", "Jo", "乔"} {
+		hits := []candidate{
+			{message: Message{Speaker: "Jo"}, stream: "a"},
+			{message: Message{Speaker: "Jo"}, stream: "a"},
+			{message: Message{Speaker: "Li", Text: "last week"}, stream: "b"},
+			{message: Message{Speaker: "Li", Text: "yesterday"}, stream: "c"},
+		}
+		routeDialogue(hits, terms(question))
+		assert.Equal(t, "Jo", hits[1].message.Speaker, question)
+		routeDialogue(hits, terms("when did Jo and Li arrive"))
+		assert.Equal(t, "Li", hits[1].message.Speaker)
+		assert.Equal(t, "last week", hits[1].message.Text)
+	}
+}
