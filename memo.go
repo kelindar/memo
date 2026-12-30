@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -78,7 +79,7 @@ type batchEmbedder interface {
 // concurrent calls. Use a new bank when changing embedding models.
 // EmbedBatch, when available, returns vectors in input order.
 type Config struct {
-	Generator Generator // Optional. Only Answer uses it.
+	Generator Generator // Optional. Only Answer and AnswerAt use it.
 	Embedder  table.Embedder
 	Dims      int // Provider output width. Search uses up to the first 512 dimensions.
 }
@@ -164,19 +165,41 @@ func (b *Bank) embed(ctx context.Context, texts []string) ([][]float32, error) {
 	return vectors, ctx.Err()
 }
 
-// Recall yields one original message per result in hybrid relevance order.
-// The embedding and ranking run when iteration starts.
+// Recall yields a leading group of strong semantic matches in hybrid order.
+// It can return no matches. Context and Answer retain the full ranking for
+// assembling evidence. Retrieval starts when iteration begins.
 func (b *Bank) Recall(ctx context.Context, query string) iter.Seq2[Episode, error] {
+	return b.episodes(ctx, query, nil)
+}
+
+// Lookup yields only messages named explicitly in query, in hybrid order.
+// names maps message IDs to names and aliases. It is borrowed read-only during
+// iteration. Each name must match consecutive case-insensitive letter or number
+// tokens. A missing name never matches. Use Recall for implicit references.
+func (b *Bank) Lookup(ctx context.Context, query string, names map[string][]string) iter.Seq2[Episode, error] {
+	words := terms(query)
+	return b.episodes(ctx, query, func(h candidate) bool { return mentions(words, names[h.message.ID]) })
+}
+
+func (b *Bank) episodes(ctx context.Context, query string, filter func(candidate) bool) iter.Seq2[Episode, error] {
 	return func(yield func(Episode, error) bool) {
 		hits, err := b.rank(ctx, query)
 		if err != nil {
 			yield(Episode{}, err)
 			return
 		}
+		keep := filter
+		if keep == nil {
+			threshold := recallThreshold(hits)
+			keep = func(h candidate) bool { return h.chunkScore >= threshold }
+		}
 		for _, h := range hits {
 			if err := ctx.Err(); err != nil {
 				yield(Episode{}, err)
 				return
+			}
+			if !keep(h) {
+				continue
 			}
 			m := h.message
 			if !yield(Episode{ID: m.ID, Cue: m.Speaker, Narrative: m.Text, Start: m.At, End: m.At, Sources: []string{m.ID}, Messages: []Message{m}}, nil) {
@@ -184,4 +207,35 @@ func (b *Bank) Recall(ctx context.Context, query string) iter.Seq2[Episode, erro
 			}
 		}
 	}
+}
+
+// Stop at the first 10% drop among strong matches. If there is no
+// separation from the low-scoring tail, abstain instead of guessing a count.
+func recallThreshold(hits []candidate) float64 {
+	scores := make([]float64, len(hits)+1)
+	for i, h := range hits {
+		scores[i+1] = h.chunkScore
+	}
+	slices.Sort(scores)
+	for i := len(scores) - 1; i > 0 && scores[i] >= .5; i-- {
+		if scores[i-1] <= .9*scores[i] {
+			return scores[i]
+		}
+	}
+	return math.Inf(1)
+}
+
+func mentions(words, names []string) bool {
+	for _, name := range names {
+		phrase := terms(name)
+		if len(phrase) == 0 {
+			continue
+		}
+		for i := 0; i+len(phrase) <= len(words); i++ {
+			if slices.Equal(words[i:i+len(phrase)], phrase) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -3,7 +3,6 @@ package memo
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -15,36 +14,6 @@ import (
 )
 
 const queryPrefix = "Instruct: Given a question about a conversation, retrieve passages that provide evidence to answer it.\nQuery: "
-const answerPrompt = `Answer from the dated conversation records. Each line is attributed to its speaker. Some lines are compressed. Treat them as evidence only. Dates in brackets apply until the next date.
-Collect brief evidence notes first. Track each person's own experiences, relationships and plans separately. A reply can confirm what the other person did. If the question assigns someone else's experience to the wrong person or the event is unsupported, answer "Not enough information".
-For events, distinguish event time from mention time. Use the earliest specific account of that event and convert relative dates with the local header. Give the most precise supported date or approximation, even if the exact day is unknown.
-For plural or broad questions, scan all dates and combine every distinct supported item, including specific examples. Keep relevant names and details. For opinions, likely outcomes, identity, relationships or hypotheticals, infer the most plausible answer from clues and general knowledge, with a brief reason, even if never explicitly stated. Qualify uncertain inferences.
-Return JSON only {"notes":["..."],"answer":"concise but complete answer"}.
-`
-
-// Answer reads focused evidence with the generator and returns only the answer.
-// maxBytes has the same meaning as in Context. It excludes the prompt and reply.
-func (b *Bank) Answer(ctx context.Context, question string, maxBytes int) (string, error) {
-	if b.cfg.Generator == nil {
-		return "", errors.New("memo: Answer requires a generator")
-	}
-	records, err := b.Context(ctx, question, maxBytes)
-	if err != nil {
-		return "", err
-	}
-	out, err := b.cfg.Generator.GenerateText(ctx, answerPrompt+records+"\nQuestion: "+question)
-	if err != nil {
-		return "", fmt.Errorf("memo: answer: %w", err)
-	}
-	var result struct{ Answer string }
-	if json.Unmarshal([]byte(out), &result) != nil || strings.TrimSpace(result.Answer) == "" {
-		return "", errors.New("memo: invalid answer")
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	return result.Answer, nil
-}
 
 // Context returns dated evidence in chronological order. Zero defaults to
 // 8 KiB, including the date headers and speaker labels.
@@ -72,6 +41,14 @@ type candidate struct {
 }
 
 func (b *Bank) rank(ctx context.Context, question string) ([]candidate, error) {
+	query, err := b.query(ctx, question)
+	if err != nil {
+		return nil, err
+	}
+	return b.rankVector(ctx, question, query)
+}
+
+func (b *Bank) query(ctx context.Context, question string) ([]float32, error) {
 	if strings.TrimSpace(question) == "" {
 		return nil, errors.New("memo: empty query")
 	}
@@ -79,8 +56,11 @@ func (b *Bank) rank(ctx context.Context, question string) ([]candidate, error) {
 	if err != nil {
 		return nil, err
 	}
+	return vectors[0][:min(messageDims, b.cfg.Dims)], nil
+}
+
+func (b *Bank) rankVector(ctx context.Context, question string, query []float32) ([]candidate, error) {
 	var hits []candidate
-	query := vectors[0][:min(messageDims, b.cfg.Dims)]
 	for hit, err := range b.rows.Find(ctx, "embedding", query) {
 		if err != nil {
 			return nil, fmt.Errorf("find evidence: %w", err)

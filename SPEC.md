@@ -49,21 +49,36 @@ type Config struct {
 func Open(ctx context.Context, store *table.Store, name string, cfg Config) (*Bank, error)
 func (b *Bank) Record(ctx context.Context, stream string, messages []Message) error
 func (b *Bank) Recall(ctx context.Context, query string) iter.Seq2[Episode, error]
+func (b *Bank) Lookup(ctx context.Context, query string, names map[string][]string) iter.Seq2[Episode, error]
 func (b *Bank) Context(ctx context.Context, question string, maxBytes int) (string, error)
 func (b *Bank) Answer(ctx context.Context, question string, maxBytes int) (string, error)
+func (b *Bank) AnswerAt(ctx context.Context, question string, at time.Time, maxBytes int) (string, error)
 ```
 
-Open requires an embedder and a positive dimension. The bank borrows its providers for its lifetime. Providers must support concurrent calls. Use a new bank when changing embedding models. The embedder returns finite nonzero vectors of the configured dimension. An optional `EmbedBatch` implementation returns vectors in input order. Only Answer requires a generator.
+Open requires an embedder and a positive dimension. The bank borrows its providers for its lifetime. Providers must support concurrent calls. Use a new bank when changing embedding models. The embedder returns finite nonzero vectors of the configured dimension. An optional `EmbedBatch` implementation returns vectors in input order. Only Answer and AnswerAt require a generator.
 
 ### Evidence retrieval
 
 Recall and Context embed the question once with the Qwen retrieval instruction. Table ranks message vectors by cosine similarity. Memo scores the chunks in each row against the same query prefix and ranks messages by their highest chunk similarity. It averages the two reciprocal ranks, then adds a BM25 reciprocal rank with weight 0.35 for positive keyword matches. Scoring scans the entire bank, so CPU and memory use grow with bank size.
 
-Within each stream, order neighbors by UTC time and break ties by message ID. Weight each hit by its own rank and its best neighbor's rank. Favor speakers named in the question. Time questions favor time expressions, comparisons balance speakers and list questions favor a spread of streams. Promote neighbors of the highest ranked turns.
+Within each stream, order neighbors by UTC time and break ties by message ID. Weight each hit by its own rank and its best neighbor's rank. Favor speakers named in the question. Interleave turns from different speakers when the query names at least two speakers. Promote neighbors of the highest ranked turns.
 
-Recall runs on iteration and yields owned Episode values in relevance order. Each contains one original message, its ID as both episode ID and sole source, the speaker as cue, raw text as narrative and identical start and end times. An error yields a final zero value and error.
+Recall runs on iteration and yields owned Episode values in hybrid relevance order. It sorts best chunk cosines separately and keeps scores down to the first relative drop of at least 10% with an upper score of at least 0.50. A zero sentinel ends the list. With no qualifying gap, it yields no episodes. This cutoff depends on the embedding model. Context and Answer use the full ranking. Each contains one original message, its ID as both episode ID and sole source, the speaker as cue, raw text as narrative and identical start and end times. An error yields a final zero value and error.
 
-Context considers ranks 1–16 for verbatim inclusion by default. When the question names a speaker, the window covers ranks 1–8 for everyone and ranks 9–24 for named speakers only. A match requires the complete lowercased speaker label to equal a question token. Starting at rank 4, a message whose text exceeds one-sixteenth of the original byte budget (512 bytes at 8 KiB) contributes its best matching chunk even within that window. Messages outside the window also contribute their best chunk. This threshold selects between full text and a chunk of one to three sentences. It never truncates a chunk. It skips records that cannot fit and renders selected messages chronologically. The default ceiling is 8 KiB of UTF-8 including dates and speaker labels. Negative limits fail. Answer sends the evidence and question to the generator once and returns the nonempty JSON answer field. Prompt and output bytes are outside the evidence limit.
+Lookup takes a read-only catalog of names and aliases keyed by message ID. It searches the full hybrid ranking and yields results whose catalog entries match a consecutive sequence of case-insensitive Unicode letter or number tokens in the query. Punctuation separates tokens. Empty and unknown names never match. The caller keeps the catalog stable during iteration. Lookup never modifies the Table and is not an access control mechanism.
+
+Context considers ranks 1–16 for verbatim inclusion by default. When the question names a speaker, the window covers ranks 1–8 for everyone and ranks 9–24 for named speakers only. A match requires the complete lowercased speaker label to equal a question token. Starting at rank 4, a message whose text exceeds one-sixteenth of the original byte budget (512 bytes at 8 KiB) contributes its best matching chunk even within that window. Messages outside the window also contribute their best chunk. This threshold selects between full text and a chunk of one to three sentences. It never truncates a chunk. It skips records that cannot fit and renders selected messages chronologically. The default ceiling is 8 KiB of UTF-8 including dates and speaker labels. Negative limits fail.
+
+### Answer routing
+
+AnswerAt appends the supplied local calendar date to the question for the reader. Answer omits this date. Both reuse the Context ranking and packing rules. Each reading has its own byte limit, including the draft for a review. Instructions, question and output are outside the limit. Retries can read up to three packets in total.
+
+1. Keep the top three turns in place. If a speaker averages more than one-sixteenth of the budget per turn among the first 64 hits, multiply that speaker's later rank positions by five. Ask the generator for a JSON answer and an abstention flag. An answer without the flag ends the call for compatibility.
+2. On abstention, read the original ranking again. A second abstention promotes nearby same-speaker turns from the same stream around the three leading hits. If a proposed answer names an additional speaker when the question names a speaker, check whether the reply answers the question. Keep the first answer if that check rejects the proposal or the check input exceeds the limit.
+3. Otherwise, plan up to two complementary searches from the question alone. Both must reach cosine similarity 0.70 with the original query to proceed. Interleave three unique original hits with one from each search, apply the speaker adjustment and review the draft if the packet differs from the original ranking and fits alongside the draft.
+
+The provider receives up to four sequential generation calls. A provider failure or invalid required response returns an error without a partial answer. Memo stores no generated text. The host selects model and reasoning settings. The benchmark uses higher reasoning on the first retry.
+
 
 ### Cursor ownership and timing
 
