@@ -1,5 +1,6 @@
 <p align="center">
-  <strong>kelindar/memo</strong><br>
+  <img width="300" height="100" src=".github/logo.png" border="0" alt="kelindar/memo">
+  <br>
   <img src="https://img.shields.io/github/go-mod/go-version/kelindar/memo" alt="Go version">
   <a href="https://pkg.go.dev/github.com/kelindar/memo"><img src="https://pkg.go.dev/badge/github.com/kelindar/memo.svg" alt="Go reference"></a>
 </p>
