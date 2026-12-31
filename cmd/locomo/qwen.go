@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const qwen = "qwen/qwen3-embedding-8b"
@@ -187,14 +189,10 @@ func (r *router) benchVectors(ctx context.Context, texts []string) (map[string][
 		if err != nil {
 			return nil, err
 		}
+		if err := saveVectors(ctx, batch, vectors, key); err != nil {
+			return nil, err
+		}
 		for i, v := range vectors {
-			var buf bytes.Buffer
-			if err = binary.Write(&buf, binary.LittleEndian, v); err != nil {
-				return nil, err
-			}
-			if _, err = responses.ExecContext(ctx, "INSERT OR IGNORE INTO vectors(key,value) VALUES(?,?)", key(batch[i]), buf.Bytes()); err != nil {
-				return nil, err
-			}
 			out[batch[i]] = v
 		}
 	}
@@ -227,4 +225,53 @@ func (r *router) liveEmbed(warm map[string][]float32) embedder {
 		}
 		return out, ctx.Err()
 	}
+}
+
+// Commit each response together so a large ingestion can resume by content.
+func saveVectors(ctx context.Context, batch []string, vectors [][]float32, key func(string) []byte) error {
+	tx, err := responses.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, "INSERT OR IGNORE INTO vectors(key,value) VALUES(?,?)")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, v := range vectors {
+		var buf bytes.Buffer
+		if err := binary.Write(&buf, binary.LittleEndian, v); err != nil {
+			return err
+		}
+		if _, err := stmt.ExecContext(ctx, key(batch[i]), buf.Bytes()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Input is a disjoint batch of the missing strings from an offline trace.
+func (r *router) fillEmbeddings(ctx context.Context, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var texts []string
+	if err = json.Unmarshal(data, &texts); err != nil {
+		return err
+	}
+	g, work := errgroup.WithContext(ctx)
+	g.SetLimit(16)
+	for start := 0; start < len(texts) && work.Err() == nil; {
+		end, size := start, 0
+		for end < len(texts) && end-start < 128 && (start == end || size+len(texts[end]) <= 26000) {
+			size += len(texts[end])
+			end++
+		}
+		chunk := texts[start:end]
+		g.Go(func() error { _, err := r.benchVectors(work, chunk); return err })
+		start = end
+	}
+	return g.Wait()
 }

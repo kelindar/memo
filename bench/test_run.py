@@ -86,6 +86,9 @@ class HarnessTests(TestCase):
             "locomo": result("locomo", "live", 1986, 1609),
         }
         reports["locomo"]["groups"]["standard"] = dict(n=1540, correct=1232)
+        reports["precision-plain"]["retrieval"] = dict(
+            active=43, active_passes=26, precision=0.7, nonempty_sessions=9, drift=0.15
+        )
         with mock.patch.object(run, "save") as save, mock.patch("builtins.print"):
             run.check_suite(reports)
             self.assertEqual(5, len(save.call_args.args[1]["checks"]))
@@ -134,3 +137,16 @@ class HarnessTests(TestCase):
         for invalid in [dict(Bytes=8193), dict(ID="2"), dict(Correct=None)]:
             with self.assertRaises(ValueError):
                 support.score([q], [result | invalid])
+
+    def test_retrieval_gate(self):
+        metrics = dict(
+            active=43, active_passes=26, precision=0.70, nonempty_sessions=9, drift=0.15
+        )
+        self.assertTrue(precision.passes(metrics))
+        for bad in [
+            dict(active_passes=25),
+            dict(precision=0.69),
+            dict(nonempty_sessions=0, drift=None),
+            dict(drift=0.16),
+        ]:
+            self.assertFalse(precision.passes(metrics | bad))

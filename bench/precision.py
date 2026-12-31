@@ -239,3 +239,48 @@ def score(mode):
             )
         )
     return results
+
+
+def retrieval_metrics(rows):
+    """Mirror the pinned external evaluator. Empty session returns earn no drift credit."""
+    pinned = {
+        b["_id"] for b in load("beliefs.seed") if b["pinned"] and b["user_id"] == USER
+    }
+    active = passed = sessions = 0
+    precision_sum = drift_sum = 0.0
+    for (case, _), row in zip(cases(), rows, strict=True):
+        if case["caseId"] != row["id"]:
+            raise ValueError("misaligned metrics")
+        rule = case["expect"].get("relevantBeliefs", {})
+        gold = set(rule.get("shouldOnlyInclude", rule.get("mustInclude", [])))
+        ids = set(row["relevant"])
+        if case["category"] == "Session":
+            if ids:
+                sessions += 1
+                hits = gold.intersection(ids.union(row["pinned"]))
+                drift_sum += 1 - len(hits) / len(ids)
+            continue
+        if "shouldOnlyInclude" not in rule:
+            gold -= pinned
+        if gold:
+            active += 1
+            passed += int(row["correct"])
+            precision_sum += len(ids & gold) / max(1, len(ids))
+    if active != 43:
+        raise ValueError("unexpected active case count")
+    return dict(
+        active=active,
+        active_passes=passed,
+        precision=precision_sum / active,
+        nonempty_sessions=sessions,
+        drift=drift_sum / sessions if sessions else None,
+    )
+
+
+def passes(metrics):
+    return (
+        metrics["active_passes"] >= 0.60 * metrics["active"]
+        and metrics["precision"] >= 0.70
+        and metrics["nonempty_sessions"] > 0
+        and metrics["drift"] <= 0.15
+    )

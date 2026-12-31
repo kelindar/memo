@@ -126,6 +126,10 @@ def report(ds, trial, rows, costs):
             peak_bytes=max(x["bytes"] for x in rows),
         )
     if ds == "precision":
+        if trial == "plain":
+            metrics = precision.retrieval_metrics(rows)
+            summary["retrieval"] = metrics
+            print("Plain retrieval", metrics)
         summary["revision"] = precision.REV
         samples = [r["recall_us"] for r in rows if r["recall_us"]]
         summary["median_recall_us"] = median(samples) if samples else None
@@ -408,6 +412,8 @@ def check_suite(reports):
             raise ValueError(f"wrong trial or incomplete coverage for {ds} {group}")
         hits = scores["correct"]
         passed = hits * 100 >= size * minimum
+        if ds == "precision-plain":
+            passed = passed and precision.passes(report["retrieval"])
         checks.append(
             dict(
                 dataset=ds,

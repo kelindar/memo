@@ -135,10 +135,13 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 
 ## Benchmarks
 
-| Benchmark | Correct | Accuracy |
-|---|---:|---:|
-| [SupportBench](BENCHMARKS.md#supportbench-at-8-kib) | 87 / 114 | 76.32% |
-| [PrecisionMemBench · plain Recall](BENCHMARKS.md#content-only-precisionmembench) | 68 / 89 | 76.40% |
-| [LoCoMo · overall](BENCHMARKS.md#library-routing-at-8-kib) | 1,610 / 1,986 | 81.07% |
-| [LoCoMo · standard](BENCHMARKS.md#library-routing-at-8-kib) | 1,233 / 1,540 | 80.06% |
-| [LongMemEval-S](BENCHMARKS.md#library-routing-at-8-kib) | 450 / 500 | 90.00% |
+| Benchmark | Cases | Metric | Score |
+|---|---:|---|---:|
+| [SupportBench · generic reader](bench/AUDIT.md#supportbench) | 114 | Accuracy | 57.89% |
+| [PrecisionMemBench · plain Recall](bench/AUDIT.md#precisionmembench) | 89 | Pass rate | 76.40% |
+| [LoCoMo · overall](bench/DEV.md#original-full-results) | 1,986 | Accuracy | 80.56% |
+| [LoCoMo · standard](bench/DEV.md#original-full-results) | 1,540 | Accuracy | 77.79% |
+| [LongMemEval-S](bench/DEV.md#original-full-results) | 500 | Accuracy | 87.40% |
+| [BEAM · 1M](bench/AUDIT.md#beam-judge) | 700 | Mean rubric score | 55.04% |
+| [BEAM · 10M](bench/AUDIT.md#beam-judge) | 200 | Mean rubric score | 42.57% |
+| [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 1,440 | Recall@10 | 91.67% |

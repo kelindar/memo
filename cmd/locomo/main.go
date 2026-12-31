@@ -735,11 +735,17 @@ func run(ctx context.Context, r *router) error {
 	out := flag.String("bench-output", "", "write structured trial scores separately from control fixtures")
 	flag.Parse()
 	r.benchOutput = *out
-	if *dataset == "precision" || *dataset == "precision-plain" || *dataset == "supportbench" {
+	if *dataset == "packets" || *dataset == "vectors" || *dataset == "precision" || *dataset == "precision-plain" || *dataset == "supportbench" {
 		if !(*spend >= 0 && *spend < .1) || *kib != 8 {
 			return errors.New("retrieval benchmarks require -kib 8 and -budget below .10")
 		}
 		r.limit = int64(*spend * 1e9)
+		if *dataset == "packets" {
+			return r.readFrozenPackets(ctx, *out)
+		}
+		if *dataset == "vectors" {
+			return r.fillEmbeddings(ctx, *out)
+		}
 		if *dataset == "supportbench" {
 			return r.support(ctx, *trialBatch)
 		}

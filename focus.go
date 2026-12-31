@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/kelindar/memo/internal/segment"
 )
 
 const queryPrefix = "Instruct: Given a question about a conversation, retrieve passages that provide evidence to answer it.\nQuery: "
@@ -97,6 +98,10 @@ func (b *Bank) rankVector(ctx context.Context, question string, query []float32)
 
 // When a speaker is named, favor their turns in the verbatim window.
 func packMessages(hits []candidate, query []string, remaining int) string {
+	return renderMessages(selectMessages(hits, query, remaining))
+}
+
+func selectMessages(hits []candidate, query []string, remaining int) []Message {
 	named := func(h candidate) bool {
 		return slices.Contains(query, strings.ToLower(h.message.Speaker))
 	}
@@ -132,6 +137,10 @@ func packMessages(hits []candidate, query []string, remaining int) string {
 		messages = append(messages, m)
 	}
 	slices.SortStableFunc(messages, func(a, b Message) int { return a.At.Compare(b.At) })
+	return messages
+}
+
+func renderMessages(messages []Message) string {
 	var text strings.Builder
 	var day string
 	for _, m := range messages {
@@ -273,17 +282,4 @@ func promoteTurns(hits []candidate, n int) {
 	})
 }
 
-var sentenceBoundary = regexp.MustCompile(`[.!?]+["']?\s+`)
-
-func sentences(text string) []string {
-	var parts []string
-	start := 0
-	for _, span := range sentenceBoundary.FindAllStringIndex(text, -1) {
-		parts = append(parts, strings.TrimSpace(text[start:span[1]]))
-		start = span[1]
-	}
-	if rest := strings.TrimSpace(text[start:]); rest != "" {
-		parts = append(parts, rest)
-	}
-	return parts
-}
+func sentences(text string) []string { return segment.Sentences(text) }

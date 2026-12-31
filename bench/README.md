@@ -1,5 +1,7 @@
 # Memo benchmarks
 
+For fixed, retrieval-first development samples, use the [development checks](DEV.md). The full live runner below reproduces the older multi-reading protocol.
+
 Run from the repository root with Go, Python 3.11+ and Git. The Python runner uses the standard library except for extracting the SupportBench manuals on the first run. The full live suite also needs Node.js 22.13+ for the upstream TypeScript cross-check. It builds the Go runner, checks full dataset coverage and writes JSON reports to `.locomo/bench/<dataset>-<trial>.json`. Run one harness at a time in a given checkout.
 
 ```sh

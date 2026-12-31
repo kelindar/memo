@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/kelindar/memo"
+	"github.com/kelindar/memo/internal/segment"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -232,20 +232,7 @@ func (r *router) runChallenge(ctx context.Context, samples []sample, mode string
 	return os.WriteFile(".locomo/qa/challenge-"+mode+".json", data, 0600)
 }
 
-var sentenceBoundary = regexp.MustCompile(`[.!?]+["']?\s+`)
-
-func sentences(text string) []string {
-	var parts []string
-	start := 0
-	for _, span := range sentenceBoundary.FindAllStringIndex(text, -1) {
-		parts = append(parts, strings.TrimSpace(text[start:span[1]]))
-		start = span[1]
-	}
-	if rest := strings.TrimSpace(text[start:]); rest != "" {
-		parts = append(parts, rest)
-	}
-	return parts
-}
+func sentences(text string) []string { return segment.Sentences(text) }
 
 type passage struct {
 	msg   memo.Message
