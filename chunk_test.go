@@ -70,6 +70,12 @@ func TestEmbeddingMath(t *testing.T) {
 }
 
 func TestChunkMemory(t *testing.T) {
+	t.Run("pool before quantization", func(t *testing.T) {
+		// The small component would round to zero in an intermediate int8 vector.
+		m, err := buildMemory([][]float32{{1, 0.001}, {1, 0.003}})
+		require.NoError(t, err)
+		assert.InDelta(t, 0.002, m.vector[1], 1e-7)
+	})
 	t.Run("padded Q4", func(t *testing.T) {
 		v := make([]float32, 33)
 		v[32] = 1

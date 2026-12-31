@@ -11,7 +11,6 @@ import (
 
 const (
 	messageDims  = 512
-	poolBlock    = 256
 	maxSentences = 3
 )
 
@@ -35,26 +34,6 @@ func normalize(v []float32) bool {
 	}
 	floats.FP32(v).Scale(scale)
 	return true
-}
-
-// Quantize consecutive 256-dimensional blocks independently. Reconstruct
-// the unit vector in place for partitioning and equal-weight parent pooling.
-func quantize(v []float32) bool {
-	for start := 0; start < len(v); start += poolBlock {
-		block := v[start:min(start+poolBlock, len(v))]
-		var peak float32
-		for _, x := range block {
-			peak = max(peak, x, -x)
-		}
-		if peak == 0 {
-			continue
-		}
-		for j, x := range block {
-			q := int8(math.Round(float64(x) * 127 / float64(peak)))
-			block[j] = float32(q) * peak
-		}
-	}
-	return normalize(v)
 }
 
 // Maximize total pairwise cosine minus 0.65 per within-chunk pair.
@@ -92,7 +71,7 @@ func buildMemory(raw [][]float32) (memory, error) {
 	vectors := make([][]float32, len(raw))
 	for i, x := range raw {
 		vectors[i] = slices.Clone(x[:width])
-		if !quantize(vectors[i]) {
+		if !normalize(vectors[i]) {
 			return memory{}, errors.New("memo: degenerate sentence embedding")
 		}
 	}
@@ -110,7 +89,7 @@ func buildMemory(raw [][]float32) (memory, error) {
 		block := m.chunks[i*stride : (i+1)*stride]
 		block[0] = byte(end - start)
 		floats.NewQ4(sum, block[1:])
-		if !quantize(sum[:width]) {
+		if !normalize(sum[:width]) {
 			return memory{}, errors.New("memo: degenerate chunk embedding")
 		}
 		floats.FP32(sum[:width]).Axpy(m.vector, 1)

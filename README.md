@@ -152,7 +152,7 @@ embeddings. See [answer routing](SPEC.md#answer-routing).
 
 Each message occupies one row with its stream, speaker, timestamp, text,
 a Q8 message vector (`VECTOR8`) and Q4 chunk vectors (`BLOB`). Memo derives
-the message vector from the chunks. It uses up to the first 512 dimensions
+the message vector by pooling chunks in FP32. It uses up to the first 512 dimensions
 of each embedding. Set `Dims` to the provider's actual output width.
 
 Use the same model throughout a bank. To change models or upgrade an older
@@ -162,20 +162,24 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 
 ## Benchmarks
 
-| Benchmark | Cases | Metric | Score |
-|---|---:|---|---:|
-| [SupportBench · single query](bench/DEV.md#library-replay) | 114 | Accuracy | 82.46% |
-| [PrecisionMemBench · plain Recall](bench/AUDIT.md#precisionmembench) | 89 | Pass rate | 76.40% |
-| [LoCoMo · overall](bench/DEV.md#original-full-results) | 1,986 | Accuracy | 80.56% |
-| [LoCoMo · standard](bench/DEV.md#original-full-results) | 1,540 | Accuracy | 77.79% |
-| [LongMemEval-S](bench/DEV.md#original-full-results) | 500 | Accuracy | 87.40% |
-| [BEAM · 1M](bench/AUDIT.md#beam-judge) | 700 | Mean rubric score | 55.04% |
-| [BEAM · 10M](bench/AUDIT.md#beam-judge) | 200 | Mean rubric score | 42.57% |
-| [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 1,440 | Recall@10 | 91.67% |
+| Benchmark | Metric | Full cases | Full score | Smoke cases | Smoke score |
+|---|---|---:|---:|---:|---:|
+| [SupportBench · single query](bench/README.md#supportbench) | Accuracy | 114 | 84.21% | 32 | 90.62% |
+| [PrecisionMemBench · plain Recall](bench/AUDIT.md#precisionmembench) | Pass rate | 89 | 76.40%¹ | 36 | 75.00% |
+| [LoCoMo · overall](bench/DEV.md#original-full-results) | Accuracy | 1,986 | 80.56%¹ | 200 | 81.00% |
+| [LoCoMo · standard](bench/DEV.md#original-full-results) | Accuracy | 1,540 | 77.79%¹ | 154 | 78.57% |
+| [LongMemEval-S](bench/DEV.md#original-full-results) | Accuracy | 500 | 87.40%¹ | 130 | 91.54% |
+| [BEAM · 1M](bench/AUDIT.md#beam-judge) | Mean rubric score | 700 | 55.04%¹ | 60 | 54.42% |
+| [BEAM · 10M](bench/AUDIT.md#beam-judge) | Mean rubric score | 200 | 43.74% | 60 | 41.48% |
+| [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | Recall@10 | 1,440 | 91.67%¹ | — | — |
 
-SupportBench used one bank per account, an 8,000-token evidence budget
-and a reader that checks approved exceptions against documented defaults.
-LoCoMo and LongMemEval-S used one 8 KiB packet per question.
+¹ Earlier full runs. We reran all smoke samples and the full SupportBench
+and BEAM 10M suites with FP32 pooling. BEAM 10M fell from 42.16% to 41.48%
+on the sample and rose from 42.57% to 43.74% on the full suite.
+
+SupportBench used one bank per account, one query and an 8,000-token
+evidence budget. LoCoMo, LongMemEval-S and BEAM used one 8 KiB packet
+per question. The overall LoCoMo sample includes the standard questions.
 
 Run `go run ./cmd/bench` for the [stratified smoke test](bench/README.md#smoke-test).
 It covers all five memory benchmarks, including both BEAM scales, and

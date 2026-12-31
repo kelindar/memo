@@ -6,8 +6,18 @@ import (
 	"time"
 
 	"github.com/kelindar/memo"
+	"github.com/kelindar/memo/internal/reader"
 	"github.com/stretchr/testify/require"
 )
+
+func TestReaderPrompt(t *testing.T) {
+	c := Case{Question: "Quand ?", Date: "2026-01-03"}
+	const packet = "[2026-01-01]\nAna: Demain.\n"
+	const question = "\nQuestion from user on 2026-01-03: Quand ?"
+	require.Equal(t, reader.Read+packet+question, c.readerPrompt(packet))
+	c.Instructions = "Réponds en français."
+	require.Equal(t, packet+"\n"+c.Instructions+question, c.readerPrompt(packet))
+}
 
 func TestBank(t *testing.T) {
 	ctx := t.Context()

@@ -39,12 +39,7 @@ func judgeTemplate(ds string) (string, error) {
 	return strings.ReplaceAll(s, "\\\n", ""), nil
 }
 
-func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge string) (Result, error) {
-	row := Result{ID: c.ID, Question: c.Question, Category: c.Category, Packet: packet}
-	instructions := reader.Read
-	if c.Instructions != "" {
-		instructions = c.Instructions
-	}
+func (c Case) readerPrompt(packet string) string {
 	if len(c.Rubric) > 0 {
 		packet = strings.TrimPrefix(packet, "[1970-01-01]\n")
 	}
@@ -52,8 +47,17 @@ func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge 
 	if c.Date != "" {
 		suffix = "\nQuestion from user on " + c.Date + ": "
 	}
+	// Keep task-specific instructions next to the question, after the evidence.
+	if c.Instructions != "" {
+		return packet + "\n" + c.Instructions + suffix + c.Question
+	}
+	return reader.Read + packet + suffix + c.Question
+}
+
+func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge string) (Result, error) {
+	row := Result{ID: c.ID, Question: c.Question, Category: c.Category, Packet: packet}
 	var reply struct{ Answer string }
-	if err := m.ask(ctx, instructions+packet+suffix+c.Question, &reply); err != nil {
+	if err := m.ask(ctx, c.readerPrompt(packet), &reply); err != nil {
 		return row, err
 	}
 	if strings.TrimSpace(reply.Answer) == "" {

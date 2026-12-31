@@ -56,6 +56,17 @@ Copy both `.locomo/bench/<PDF SHA-256>.blocks.json` files with the dataset. Thes
 
 Each account uses one bank for its chats, exceptions and manuals. The single query has an 8,000-token limit including the requester and date. LoCoMo, LongMemEval-S and BEAM use an 8 KiB packet. BEAM scores rubric items and uses normalized Kendall tau-b for event ordering. PrecisionMemBench uses plain Recall and deterministic pass/fail checks.
 
+When a case supplies its own reader instructions, the runner places them between the evidence and the question. The default conversation prompt keeps its original order. The judge receives the same inputs as before.
+
+On the 114 SupportBench development questions, the two changes interacted. The table compares the same reader text and judge with the implementation at `ebb3d83`.
+
+| Intermediate vectors | Instructions before evidence | Instructions after evidence |
+|---|---:|---:|
+| Block quantization | 94/114 | 91/114 |
+| FP32 | 87/114 | 96/114 |
+
+FP32 with instructions after the evidence gained eight answers and lost six against the original run. The same questions informed development, so the two-answer difference needs independent validation. The stored vector formats and frozen smoke scores are unchanged.
+
 ## Adding a suite
 
 Add a loader in `internal/bench` that visits one history at a time, with stable case IDs. Register its name, expected size and frozen sample. Reuse the shared packet reader and implement its grading rule. Keep reference answers out of retrieval and reader prompts. Include a small offline test for the adapter.
