@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,13 +21,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Cached vectors are loaded before timing. This exercises Record and the public
-// read APIs, including the local mock object store, without any inference time.
-func TestAudit(t *testing.T) {
-	ctx := t.Context()
+func auditVectors(t *testing.T) (Config, map[string][]float32, func(string), func([]Message)) {
 	db, err := sql.Open("sqlite", "file:.locomo/responses.sqlite?mode=ro")
 	require.NoError(t, err)
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	cache := map[string][]float32{}
 	load := func(s string) {
 		if cache[s] != nil {
@@ -56,6 +54,15 @@ func TestAudit(t *testing.T) {
 			}
 		}
 	}
+
+	return cfg, cache, load, warm
+}
+
+// Cached vectors are loaded before timing. This exercises Record and the public
+// read APIs, including the local mock object store, without any inference time.
+func TestAudit(t *testing.T) {
+	ctx := t.Context()
+	cfg, cache, load, warm := auditVectors(t)
 	var cases []struct {
 		ID, Query string
 		Records   []Message
@@ -201,4 +208,82 @@ func TestAudit(t *testing.T) {
 			require.NotContains(t, text, fmt.Sprintf("tenant%d ", 1-j))
 		}
 	}
+}
+
+func TestXQuAD(t *testing.T) {
+	ctx := t.Context()
+	cfg, _, load, warm := auditVectors(t)
+	type qa struct{ ID, Question string }
+	type para struct {
+		Context string
+		QAs     []qa
+	}
+	langs := []string{"en", "zh", "ar", "ru"}
+	banks := map[string]*Bank{}
+	queries := map[string]map[string]string{}
+	labels := map[string]string{}
+	var chosen []string
+	for _, lang := range langs {
+		data, err := os.ReadFile(".locomo/xquad/xquad." + lang + ".json")
+		require.NoError(t, err)
+		var ds struct{ Data []struct{ Paragraphs []para } }
+		require.NoError(t, json.Unmarshal(data, &ds))
+		queries[lang] = map[string]string{}
+		var ms []Message
+		for _, article := range ds.Data {
+			for _, p := range article.Paragraphs {
+				id := strconv.Itoa(len(ms))
+				ms = append(ms, Message{ID: id, Speaker: "A", At: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), Text: p.Context})
+
+				for _, q := range p.QAs {
+					if lang == "en" {
+						labels[q.ID] = id
+					} else {
+						require.Equal(t, labels[q.ID], id)
+					}
+					queries[lang][q.ID] = q.Question
+					load(queryPrefix + q.Question)
+					if lang == "en" {
+						chosen = append(chosen, q.ID)
+					}
+				}
+
+			}
+		}
+		require.Len(t, ms, 240)
+		require.Len(t, queries[lang], 1190)
+		warm(ms)
+		b := testBank(t, cfg)
+		require.NoError(t, b.Record(ctx, "0", ms))
+		banks[lang] = b
+	}
+	slices.Sort(chosen)
+	require.Len(t, chosen, 1190)
+	require.Len(t, labels, 1190)
+	sum := 0
+	for _, src := range langs {
+		for _, dst := range langs {
+			if src == dst {
+				continue
+			}
+			hits := 0
+			for _, id := range chosen {
+				ranked, e := banks[dst].rank(ctx, queries[src][id])
+				require.NoError(t, e)
+				require.Len(t, ranked, 240)
+				top := map[string]bool{}
+				for _, h := range ranked[:10] {
+					top[h.message.ID] = true
+				}
+				require.Len(t, top, 10)
+				ok := top[labels[id]]
+				if ok {
+					hits++
+				}
+			}
+			sum += hits
+			t.Log(src, dst, hits)
+		}
+	}
+	t.Logf("Recall@10 %d/14280 (%.2f%%)", sum, 100*float64(sum)/14280)
 }

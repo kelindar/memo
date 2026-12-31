@@ -29,6 +29,7 @@ type Result struct {
 	ID       string
 	Question string
 	Score    float64
+	Kind     string `json:",omitempty"`
 	Answer   string
 	Category int
 	Packet   string

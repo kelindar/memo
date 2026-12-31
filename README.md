@@ -162,28 +162,25 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 
 ## Benchmarks
 
-| Benchmark | Metric | Full cases | Full score | Smoke cases | Smoke score |
-|---|---|---:|---:|---:|---:|
-| [SupportBench · single query](bench/README.md#supportbench) | Accuracy | 114 | 84.21% | 32 | 90.62% |
-| [PrecisionMemBench · plain Recall](bench/AUDIT.md#precisionmembench) | Pass rate | 89 | 76.40%¹ | 36 | 75.00% |
-| [LoCoMo · overall](bench/DEV.md#original-full-results) | Accuracy | 1,986 | 80.56%¹ | 200 | 81.00% |
-| [LoCoMo · standard](bench/DEV.md#original-full-results) | Accuracy | 1,540 | 77.79%¹ | 154 | 78.57% |
-| [LongMemEval-S](bench/DEV.md#original-full-results) | Accuracy | 500 | 87.40%¹ | 130 | 91.54% |
-| [BEAM · 1M](bench/AUDIT.md#beam-judge) | Mean rubric score | 700 | 55.04%¹ | 60 | 54.42% |
-| [BEAM · 10M](bench/AUDIT.md#beam-judge) | Mean rubric score | 200 | 43.74% | 60 | 41.48% |
-| [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | Recall@10 | 1,440 | 91.67%¹ | — | — |
+| Benchmark | Cases | Metric | Score |
+|---|---:|---|---:|
+| [SupportBench · single query](bench/README.md#supportbench) | 114 | Accuracy | 84.21% |
+| PrecisionMemBench · plain Recall | 89 | Pass rate | 76.40% |
+| LoCoMo · overall | 1,986 | Accuracy | 80.26% |
+| LoCoMo · standard | 1,540 | Accuracy | 77.60% |
+| LongMemEval-S | 500 | Accuracy | 88.40% |
+| BEAM · 1M | 700 | Mean rubric score | 56.53% |
+| BEAM · 10M | 200 | Mean rubric score | 43.74% |
+| [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 14,280 | Recall@10 | 90.36% |
 
-¹ Earlier full runs. We reran all smoke samples and the full SupportBench
-and BEAM 10M suites with FP32 pooling. BEAM 10M fell from 42.16% to 41.48%
-on the sample and rose from 42.57% to 43.74% on the full suite.
+Full runs at `dceb9a7` used 512-dimensional Qwen3 embeddings and OpenAI Luna
+for reading and judging where applicable. SupportBench used one bank per
+account and an 8,000-token evidence limit. LoCoMo, LongMemEval-S and BEAM
+used 8 KiB per question. LoCoMo standard excludes adversarial questions.
 
-SupportBench used one bank per account, one query and an 8,000-token
-evidence budget. LoCoMo, LongMemEval-S and BEAM used one 8 KiB packet
-per question. The overall LoCoMo sample includes the standard questions.
-
-Run `go run ./cmd/bench` for the [stratified smoke test](bench/README.md#smoke-test).
-It covers all five memory benchmarks, including both BEAM scales, and
-uses cached embeddings, answers and judgments by default.
+Run the [five memory benchmarks](bench/README.md) with
+`go run ./cmd/bench run --full`. XQuAD measures retrieval across all
+twelve directions between English, Chinese, Arabic and Russian.
 
 ## Performance
 

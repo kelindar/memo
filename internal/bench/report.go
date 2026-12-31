@@ -109,3 +109,14 @@ func CacheInfo() (string, error) {
 	}
 	return b.String(), nil
 }
+func (r Report) Full() bool {
+	if r.Internal || len(r.Results) == 0 {
+		return false
+	}
+	for ds, rows := range r.Results {
+		if sizes[ds] == 0 || len(rows) != sizes[ds] {
+			return false
+		}
+	}
+	return true
+}

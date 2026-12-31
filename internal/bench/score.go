@@ -55,7 +55,7 @@ func (c Case) readerPrompt(packet string) string {
 }
 
 func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge string) (Result, error) {
-	row := Result{ID: c.ID, Question: c.Question, Category: c.Category, Packet: packet}
+	row := Result{Kind: c.Kind, ID: c.ID, Question: c.Question, Category: c.Category, Packet: packet}
 	var reply struct{ Answer string }
 	if err := m.ask(ctx, c.readerPrompt(packet), &reply); err != nil {
 		return row, err

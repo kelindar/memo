@@ -172,6 +172,10 @@ func beamHistories(scale string, include func(string) bool, visit func(History) 
 		return fmt.Errorf("incomplete BEAM %s split (%d conversations)", scale, len(files))
 	}
 	for _, file := range files {
+		var topic struct{ Category string }
+		if err := readJSON(file, &topic); err != nil {
+			return err
+		}
 		folder := filepath.Dir(file)
 		cid := scale + "/" + filepath.Base(folder)
 		var probes map[string][]struct {
@@ -192,7 +196,7 @@ func beamHistories(scale string, include func(string) bool, visit func(History) 
 			for i, p := range probes[ability] {
 				id := fmt.Sprintf("%s/%s/%d", cid, ability, i)
 				if include(id) {
-					h.Cases = append(h.Cases, Case{ID: id, Question: p.Question, Rubric: p.Rubric})
+					h.Cases = append(h.Cases, Case{Kind: topic.Category, ID: id, Question: p.Question, Rubric: p.Rubric})
 				}
 			}
 		}

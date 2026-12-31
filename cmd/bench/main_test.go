@@ -27,3 +27,11 @@ func TestOfflineDefault(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, full)
 }
+
+func TestPrivateReportPath(t *testing.T) {
+	for _, path := range []string{"report.json", ".locomo/bench/../../report.json"} {
+		cmd := command()
+		cmd.SetArgs([]string{"run", "-o", path})
+		require.ErrorContains(t, cmd.Execute(), "internal reports")
+	}
+}

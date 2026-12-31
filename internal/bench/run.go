@@ -17,32 +17,6 @@ import (
 
 type Scores map[string]map[string]float64
 
-func Baseline() (Scores, error) {
-	var data map[string]map[string]any
-	if err := readJSON("bench/smoke_baseline.json", &data); err != nil {
-		return nil, err
-	}
-	scores := Scores{}
-	for ds, rows := range data {
-		scores[ds] = map[string]float64{}
-		for id, v := range rows {
-			switch x := v.(type) {
-			case bool:
-				if x {
-					scores[ds][id] = 1
-				} else {
-					scores[ds][id] = 0
-				}
-			case float64:
-				scores[ds][id] = x
-			default:
-				return nil, fmt.Errorf("invalid baseline %s/%s", ds, id)
-			}
-		}
-	}
-	return scores, nil
-}
-
 func openRanks() (*sql.DB, error) {
 	if err := os.MkdirAll(".locomo/bench", 0700); err != nil {
 		return nil, err
@@ -66,9 +40,10 @@ func Suites() []string {
 }
 
 type Report struct {
-	Results map[string][]Result
-	Calls   int
-	USD     float64
+	Internal bool `json:",omitempty"`
+	Results  map[string][]Result
+	Calls    int
+	USD      float64
 }
 
 type Options struct {
@@ -80,13 +55,17 @@ type Options struct {
 
 func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 	full, budget := opts.Full, opts.Budget
-	report := Report{Results: map[string][]Result{}}
+	report := Report{Internal: !full, Results: map[string][]Result{}}
 	if math.IsNaN(budget) || budget < 0 || budget >= 0.10 {
 		return report, fmt.Errorf("budget must be zero or below $0.10")
 	}
-	base, err := Baseline()
-	if err != nil {
-		return report, err
+	var base Scores
+	var err error
+	if !full {
+		base, err = Baseline()
+		if err != nil {
+			return report, err
+		}
 	}
 	db, err := openResponses()
 	if err != nil {
@@ -121,13 +100,12 @@ func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 	}
 	for _, ds := range datasets {
 		selected := base[ds]
-		n := len(selected)
+		n := sizes[ds]
+		if !full {
+			n = len(selected)
+		}
 		if n == 0 {
 			return report, fmt.Errorf("unknown or empty suite %q", ds)
-		}
-		if full {
-			selected = nil
-			n = sizes[ds]
 		}
 		if opts.Progress != nil {
 			fmt.Fprintf(opts.Progress, "Running %s (%d cases)\n", ds, n)

@@ -24,7 +24,6 @@ check, so new full runs are gated.
 | LoCoMo strict judge | 1,986 | 1,600/1,986 (80.56%) |
 | BEAM 1M | 700 | 55.04% mean rubric score |
 | BEAM 10M | 200 | 42.57% mean rubric score |
-| XQuAD Recall@10 | 120 per language | EN 90%, ZH 94.17%, AR 90%, RU 90.83% |
 
 Plain Recall passed 32 of 43 active cases with 0.779 mean precision. Nine of
 twelve sessions returned results, with 0.111 mean drift on those nine.
@@ -63,13 +62,6 @@ python bench/beam.py
 python bench/xquad.py
 python bench/sources.py
 ```
-
-The manifest uses a fixed SHA-256 ordering and proportional strata for 130
-LongMemEval-S questions by type and abstention status, and 200 LoCoMo questions
-by conversation and category. Each BEAM scale has three complete conversations
-(one each from coding, math and general topics) with 20 questions each.
-SupportBench uses all 114 questions. XQuAD uses the same 120 queries across four
-languages, each against all 240 paragraphs in that language.
 
 ## Retrieval first
 
@@ -157,19 +149,19 @@ Each variant makes one reader call per question on a cache miss, using the
 baseline judge. Positive budgets apply per batch. The runner checks the
 baseline trace hash, verifies IDs and writes separate result files.
 
-| Reader | SupportBench (114) | Gains / losses | LongMemEval-S dev (130) | Gains / losses |
-|---|---:|---:|---:|---:|
-| Baseline | 66 | — | 117 | — |
-| Authority | 76 | 19 / 9 | 116 | 4 / 5 |
-| Aggregation and dates | 66 | 11 / 11 | 114 | 3 / 6 |
-| Combined | 76 | 19 / 9 | 117 | 5 / 5 |
-| Short register rule | 78 | 22 / 10 | — | — |
+| Reader | SupportBench (114) | Gains / losses |
+|---|---:|---:|
+| Baseline | 66 | — |
+| Authority | 76 | 19 / 9 |
+| Aggregation and dates | 66 | 11 / 11 |
+| Combined | 76 | 19 / 9 |
+| Short register rule | 78 | 22 / 10 |
 
 The split-source SupportBench adapter supplies the complete approved register
 for each account. The authority, combined and short variants explicitly
 describe that completeness in the instructions. The short version is an
 exploratory follow-up on the same questions. It scored 17/18 on overrides
-and 9/18 on defaults. No trial improved LongMemEval-S overall.
+and 9/18 on defaults.
 
     python bench/readers.py supportbench authority
     python bench/readers.py longmemeval aggregation

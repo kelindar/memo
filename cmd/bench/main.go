@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -39,6 +40,12 @@ func command() *cobra.Command {
 			output = smokePath
 			if full {
 				output = ".locomo/bench/go-full.json"
+			}
+		}
+		if !full {
+			rel, err := filepath.Rel(".locomo/bench", output)
+			if err != nil || !filepath.IsLocal(rel) {
+				return fmt.Errorf("internal reports must stay under .locomo/bench/")
 			}
 		}
 		if full && budget > 0 {
@@ -80,7 +87,7 @@ func command() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if len(a.Results) != len(b.Results) {
+		if len(a.Results) != len(b.Results) || a.Internal != b.Internal {
 			return fmt.Errorf("suite selection changed")
 		}
 		_, err = summary(b, a.Scores())
@@ -96,6 +103,9 @@ func command() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if !r.Full() {
+			return fmt.Errorf("failure listing requires a full report")
+		}
 		for _, name := range ds {
 			if len(args) > 0 && r.Results[name] == nil {
 				return fmt.Errorf("%s missing from report", name)
@@ -108,14 +118,21 @@ func command() *cobra.Command {
 		}
 		return nil
 	}}
-	failures.Flags().StringVar(&path, "report", smokePath, "JSON report")
+	failures.Flags().StringVar(&path, "report", ".locomo/bench/go-full.json", "JSON report")
 	cache := &cobra.Command{Use: "cache", Short: "Show SQLite cache sizes", Args: cobra.NoArgs, RunE: func(_ *cobra.Command, _ []string) error {
 		s, err := bench.CacheInfo()
 		fmt.Print(s)
 		return err
 	}}
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(run, compare, failures, cache)
+	baseline := &cobra.Command{Use: "baseline FILE", Short: "Freeze private regression cases from a complete reference", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, args []string) error {
+		r, err := bench.ReadReport(args[0])
+		if err != nil {
+			return err
+		}
+		return r.Freeze()
+	}}
+	root.AddCommand(run, compare, failures, cache, baseline)
 	return root
 }
 
@@ -161,6 +178,24 @@ func summary(r bench.Report, base bench.Scores) (bool, error) {
 		return false, err
 	}
 	improved, regressed := false, false
+	if !r.Full() {
+		for _, s := range stats {
+			status := "unchanged"
+			if s.Score < s.Before {
+				regressed = true
+				status = "regression"
+			}
+			if s.Score > s.Before {
+				improved = true
+				status = "improved"
+			}
+			fmt.Printf("internal  %-13s %s\n", s.Name, status)
+		}
+		if regressed {
+			return false, fmt.Errorf("internal regression detected")
+		}
+		return improved, nil
+	}
 	header := "Suite             N    Score"
 	if base != nil {
 		header += "     Before    Paired"
@@ -189,7 +224,7 @@ func summary(r bench.Report, base bench.Scores) (bool, error) {
 		}
 	}
 	if regressed {
-		return false, fmt.Errorf("sample regression detected")
+		return false, fmt.Errorf("full evaluation regression detected")
 	}
 	return improved, nil
 }

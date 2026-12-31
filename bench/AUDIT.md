@@ -6,8 +6,9 @@ single-bank evaluation.
 
 The original SupportBench run used two additional document searches and
 a support-specific answer prompt. Its result describes that workflow.
-The current runner uses the original question for both collections and a
-generic answer prompt. The other suites keep their original scores.
+The historical ablation used the original question for both collections
+and a generic answer prompt. See the [full results](../README.md#benchmarks)
+for the current single-bank evaluation.
 
 ## Retrieved evidence
 
@@ -167,36 +168,28 @@ storage ACLs, cross-process replication lag or remote durability.
 
 ## Cross-language retrieval
 
-[Google DeepMind XQuAD](https://github.com/google-deepmind/xquad/tree/7d30520c717524000f0d9d2f9c10a069acd9d285)
-contains 240 SQuAD v1.1 development paragraphs and 1,190 questions with
-professional translations. The adapter verifies the pinned checkout and aligned
-IDs. It selects one question per paragraph by seeded SHA-256 order and keeps
-120 aligned questions. Each query searches all 240 paragraphs of one target
-language. Hits identify the correct paragraph in the top ten before abstention.
-This is a translated paragraph retrieval test, not conversational QA.
+At `dceb9a7`, we indexed all 240 paragraphs in each of four languages from
+[Google DeepMind XQuAD](https://github.com/google-deepmind/xquad/tree/7d30520c717524000f0d9d2f9c10a069acd9d285).
+Each of the 1,190 aligned questions in each language searched the three
+other languages. A hit means the corresponding paragraph ranked in the
+first ten distinct results before abstention. This measures retrieval only.
 
-| Query ↓ / corpus → | English | Chinese | Arabic | Russian |
+| Query language ↓ / corpus → | English | Chinese | Arabic | Russian |
 |---|---:|---:|---:|---:|
-| English | 108 | 110 | 109 | 111 |
-| Chinese | 112 | 113 | 111 | 109 |
-| Arabic | 110 | 110 | 108 | 110 |
-| Russian | 111 | 110 | 107 | 109 |
+| English | — | 1,077 | 1,076 | 1,083 |
+| Chinese | 1,088 | — | 1,075 | 1,084 |
+| Arabic | 1,067 | 1,056 | — | 1,068 |
+| Russian | 1,085 | 1,077 | 1,067 | — |
 
-Each cell is out of 120. The twelve off-diagonal cells total 1,320/1,440
-(91.67%). The lowest is Russian to Arabic, 107/120 (89.17%), 0.83 percentage
-points below English to English. Aligned translations are correlated.
+Each cell is out of 1,190. Across all twelve directions, Recall@10 was
+**12,903/14,280 (90.36%)**. Translations share questions and paragraphs,
+so the comparisons are correlated.
 
 ## Reproduction
 
-From the repo root with the [benchmark caches](DEV.md) populated, run:
+With the pinned XQuAD checkout in `.locomo/xquad` and the Qwen3 vectors in
+[the local cache](README.md#caches-and-spending), run
 
-    python bench/xquad.py cross
-    $env:MEMO_FIXTURE = "cross"
-    go test -tags bench -run TestDevRetrieval -count=1 .
-    go test -tags bench -run '^TestAudit$' -count=1 -v .
-    python bench/audit.py
-    python bench/calibrate.py
+    go test -tags bench -run '^TestXQuAD$' -count=1 -v .
 
-The historical expanded run is archived locally under .locomo/bench/audit.
-Only the generic run is produced by the current documents.py. Calibration
-defaults to zero spend and needs the answer and rubric files from the full run.
+The earlier audit used archived fixtures and scripts from the Python harness.
