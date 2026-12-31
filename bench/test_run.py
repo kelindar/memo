@@ -6,10 +6,51 @@ from unittest import TestCase, mock
 import compare
 import precision
 import run
+import smoke
 import support
 
 
 class HarnessTests(TestCase):
+    def test_smoke(self):
+        pairs = [("a", "1"), ("a", "2"), ("b", "3")]
+        ids = smoke.strata(pairs, lambda _: 1)
+        self.assertEqual(ids, smoke.strata(reversed(pairs), lambda _: 1))
+        self.assertEqual(len(ids), 2)
+        self.assertIn("3", ids)
+        with self.assertRaises(ValueError):
+            smoke.compare({"one": True}, {"two": True})
+        same = smoke.compare({"a": 0.5}, {"a": 0.5})
+        better = smoke.compare({"a": 0.5}, {"a": 1})
+        worse = smoke.compare({"a": 0.5}, {"a": 0.25})
+        self.assertFalse(smoke.gate({"beam1M": same}))
+        self.assertTrue(smoke.gate({"beam1M": better}))
+        with self.assertRaises(SystemExit):
+            smoke.gate({"beam1M": better, "beam10M": worse})
+
+    def test_smoke_default(self):
+        with mock.patch("sys.argv", ["run.py"]), mock.patch.object(
+            smoke, "main"
+        ) as sample:
+            run.main()
+            sample.assert_called_once_with(Decimal(0))
+
+    def test_unchanged_suite(self):
+        with mock.patch(
+            "sys.argv", ["run.py", "all", "--budget", ".05"]
+        ), mock.patch.object(smoke, "main", return_value=False), mock.patch(
+            "subprocess.run"
+        ), mock.patch.object(
+            run, "run_precision", return_value={}
+        ), mock.patch.object(
+            run, "run_support"
+        ), mock.patch.object(
+            run, "run_live"
+        ) as live, mock.patch.object(
+            run, "check_suite"
+        ):
+            run.main()
+            self.assertEqual(live.call_args.args[1].budget, 0)
+
     def test_match(self):
         for a, b in [
             ("eror", "error"),

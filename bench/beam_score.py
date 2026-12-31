@@ -84,6 +84,10 @@ def evaluate(ds, budget, full=False):
     from dev import artifacts
 
     folder = artifacts(full)
+    grade(ds, budget, folder, full)
+
+
+def grade(ds, budget, folder, full=False):
     suffix = "full" if full else "dev"
     check_beam()
     base = template()

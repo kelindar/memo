@@ -33,8 +33,11 @@ func TestDevRetrieval(t *testing.T) {
 	}
 	require.Contains(t, []string{"dev", "xquad", "cross", "support", "unified", "expanded", "mixed", "beam1M", "beam10M"}, fixture)
 	base := dir + fixture
+	smoke := os.Getenv("MEMO_SMOKE") == "1"
 	capture := os.Getenv("MEMO_CANDIDATES") == "1"
-	if os.Getenv("MEMO_FULL") == "1" {
+	if smoke {
+		base = dir + "smoke/" + fixture
+	} else if os.Getenv("MEMO_FULL") == "1" {
 		require.FileExists(t, dir+"full/ids.json")
 		base = dir + "full/" + fixture
 	}
@@ -44,7 +47,7 @@ func TestDevRetrieval(t *testing.T) {
 	_, err = cache.Exec("CREATE TABLE IF NOT EXISTS rankings (key BLOB PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID")
 	require.NoError(t, err)
 	version := retrievalRevision(t)
-	useEvidence := fixture == "mixed" || os.Getenv("MEMO_EVIDENCE") == "1"
+	useEvidence := smoke || fixture == "mixed" || os.Getenv("MEMO_EVIDENCE") == "1"
 	var count func(string) int
 	if useEvidence {
 		version = append(version, 2)
@@ -95,7 +98,7 @@ func TestDevRetrieval(t *testing.T) {
 				require.NoError(t, err)
 			}
 			t.Run(strconv.Itoa(n), func(t *testing.T) {
-				if fixture == "dev" && os.Getenv("MEMO_FULL") == "1" {
+				if (smoke && count == nil) || (fixture == "dev" && os.Getenv("MEMO_FULL") == "1") {
 					t.Parallel()
 				}
 				local := map[string]trace{}

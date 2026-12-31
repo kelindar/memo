@@ -1,6 +1,47 @@
 # Memo benchmarks
 
-For fixed, retrieval-first development samples, use the [development checks](DEV.md). The full live runner below reproduces the older multi-reading protocol.
+## Smoke test
+
+Run `python bench/run.py` from the repository root. The default is
+`smoke`, with a zero budget. Use the [fixture setup](DEV.md#inputs)
+and the local SQLite cache described below. A fresh checkout needs the
+datasets, the local tokenizer and a populated cache.
+
+| Benchmark | Scored cases | Sampling rule |
+|---|---:|---|
+| SupportBench | 32 | Eight per category, one query per case |
+| PrecisionMemBench | 36 | Up to two per category and all 12 session turns |
+| LoCoMo | 200 | Proportional by conversation and category |
+| LongMemEval-S | 130 | Proportional by type and abstention status |
+| BEAM 1M | 60 | One coding, math and general conversation, 20 questions each |
+| BEAM 10M | 60 | Same domains and all ten abilities |
+
+The runner selects by a fixed hash of the source ID. Each sampled history
+remains intact. It runs all 89 cheap plain Recall checks and includes the
+fixed 36 in the sample comparison. The [reference scores](smoke_baseline.json)
+come from the full library replay and the two full BEAM evaluations.
+Keep them fixed when testing a change.
+
+The report in `.locomo/bench/smoke/report.json` lists gains and losses by
+ID. A lower score on any dataset, either BEAM scale or LoCoMo standard
+fails the check. An unchanged sample cannot rule out changes elsewhere.
+The runner never starts full judging on a smoke run.
+
+Retrieval reads cached Qwen3 vectors from `.locomo/responses.sqlite`.
+Missing vectors stop the run and produce a fixture-specific `*-missing.vec`
+file. Keep the database when changing retrieval code. The ranking cache in
+`.locomo/bench/ranks.sqlite` invalidates results when retrieval code,
+inputs or queries change. Answers and rubric judgments use the response cache.
+Only pass `--budget` when funding missing reader or judge prompts. Smoke
+never purchases embeddings, even with a positive budget.
+
+## Historical live runs
+
+The full live runner below reproduces the older multi-reading protocol.
+`all` runs the five-benchmark smoke test first and stops on a regression.
+If no sampled score improves, the subsequent full replay is cache-only.
+The historical full comparison covers four datasets. For full BEAM runs,
+see [full validation](DEV.md#full-validation).
 
 Run from the repository root with Go, Python 3.11+ and Git. The Python runner uses the standard library except for extracting the SupportBench manuals on the first run. The full live suite also needs Node.js 22.13+ for the upstream TypeScript cross-check. It builds the Go runner, checks full dataset coverage and writes JSON reports to `.locomo/bench/<dataset>-<trial>.json`. Run one harness at a time in a given checkout.
 

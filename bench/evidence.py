@@ -11,18 +11,24 @@ import check_dev
 from token_trials import RESOLVE
 
 
-def prepare(expand):
+def prepare(expand, folder=run.ROOT, selected=None):
     root = run.ROOT
     raw = run.read(root.parent / "support/supportbench/supportbench.json")
     users = {q["ID"]: q["User"] for q in run.read(root / "support.json")["Questions"]}
     path = root / ("expanded.jsonl" if expand else "unified.jsonl")
-    with path.open(encoding="utf8") as f, (root / "mixed.jsonl").open(
+    with path.open(encoding="utf8") as f, (folder / "mixed.jsonl").open(
         "w", encoding="utf8"
     ) as out:
         for line in f:
             bank = json.loads(line)
             queries = bank["queries"]
-            bank["queries"] = {k: q for k, q in queries.items() if k in users}
+            bank["queries"] = {
+                k: q
+                for k, q in queries.items()
+                if k in users and (selected is None or k in selected)
+            }
+            if not bank["queries"]:
+                continue
             bank.pop("windows", None)
             (owner,) = {users[k] for k in bank["queries"]}
             prefix = (

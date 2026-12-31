@@ -437,7 +437,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "dataset",
-        choices=["all", "precision", "precision-plain", "supportbench", *SIZES],
+        nargs="?",
+        default="smoke",
+        choices=[
+            "smoke",
+            "all",
+            "precision",
+            "precision-plain",
+            "supportbench",
+            *SIZES,
+        ],
     )
     parser.add_argument(
         "--trial",
@@ -478,6 +487,17 @@ def main():
     ):
         parser.error("budget must be 0 to 0.095 with at most nine decimal places")
     ROOT.mkdir(parents=True, exist_ok=True)
+    if args.dataset in ("smoke", "all"):
+        if args.dataset == "smoke" and (args.trial or args.fetch or args.select):
+            parser.error("smoke runs the fixed local samples only")
+        import smoke
+
+        improved = smoke.main(args.budget)
+        if args.dataset == "smoke":
+            return
+        if not improved and args.budget:
+            print("No sample improvement. Full replay limited to cached results.")
+            args.budget = Decimal(0)
     subprocess.run(["go", "build", "-o", str(EXE), "./cmd/locomo"], check=True)
     reports = {}
     if args.dataset in ("precision", "precision-plain", "all"):
