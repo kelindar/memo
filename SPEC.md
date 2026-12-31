@@ -51,6 +51,7 @@ func (b *Bank) Record(ctx context.Context, stream string, messages []Message) er
 func (b *Bank) Recall(ctx context.Context, query string) iter.Seq2[Episode, error]
 func (b *Bank) Lookup(ctx context.Context, query string, names map[string][]string) iter.Seq2[Episode, error]
 func (b *Bank) Context(ctx context.Context, question string, maxBytes int) (string, error)
+func (b *Bank) Evidence(ctx context.Context, question string, limit int, count func(string) int, rewrites ...string) (string, error)
 func (b *Bank) Answer(ctx context.Context, question string, maxBytes int) (string, error)
 func (b *Bank) AnswerAt(ctx context.Context, question string, at time.Time, maxBytes int) (string, error)
 ```
@@ -68,6 +69,31 @@ Recall runs on iteration and yields owned Episode values in hybrid relevance ord
 Lookup takes a read-only catalog of names and aliases keyed by message ID. It searches the full hybrid ranking and yields results whose catalog entries match a consecutive sequence of case-insensitive Unicode letter or number tokens in the query. Punctuation separates tokens. Empty and unknown names never match. The caller keeps the catalog stable during iteration. Lookup never modifies the Table and is not an access control mechanism.
 
 Context considers ranks 1–16 for verbatim inclusion by default. When the question names a speaker, the window covers ranks 1–8 for everyone and ranks 9–24 for named speakers only. A match requires the complete lowercased speaker label to equal a question token. Starting at rank 4, a message whose text exceeds one-sixteenth of the original byte budget (512 bytes at 8 KiB) contributes its best matching chunk even within that window. Messages outside the window also contribute their best chunk. This threshold selects between full text and a chunk of one to three sentences. It never truncates a chunk. It skips records that cannot fit and renders selected messages chronologically. The default ceiling is 8 KiB of UTF-8 including dates and speaker labels. Negative limits fail.
+
+### Mixed evidence
+
+Evidence requires a positive limit. A nil counter measures UTF-8 bytes.
+A supplied counter must be deterministic, nonnegative and zero on empty
+text. It measures the entire returned packet, including labels. Memo
+borrows the counter and rewrites for this call. Empty queries and blank
+rewrites fail before embedding. Provider failures return no partial packet.
+
+The original question's Table snapshot defines membership. A speaker who
+appears in any multi-speaker stream is a dialogue participant throughout
+the bank. If everyone participates, Evidence reuses the balanced first
+read from Answer and skips rewrites. Otherwise a source groups
+all messages with the same speaker across streams. A complete source fits
+in 1/16 of the budget, with at most 1/8 spent on all such sources and
+their labels. A complete label covers only records in the bank. Applications
+must establish whether those records exhaust the real-world source.
+
+Memo considers up to 512 ranked seeds. It adds the preceding and following
+turns within multi-speaker streams, deduplicates them and orders them by
+timestamp and ID. When reference passages are present, dialogue can use
+half the remaining budget. Streams from speakers who never participate
+in dialogue supply reference passages. Their labels include the stream name.
+Optional rewrites contribute
+alternate passage hits from the same bank. Records that do not fit are skipped.
 
 ### Answer routing
 

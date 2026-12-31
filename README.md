@@ -7,7 +7,7 @@
 
 ## Conversation memory for Go
 
-`memo` stores conversations in a single [S3-backed table](https://github.com/kelindar/table).
+`memo` stores conversations and reference material in a single [S3-backed table](https://github.com/kelindar/table).
 It keeps every message verbatim. Give it an embedder to record and search
 conversations, or add a generator to answer questions about them.
 
@@ -17,8 +17,8 @@ conversations, or add a generator to answer questions about them.
   message. Recording needs no language model for summaries or fact extraction.
 - **[Hybrid search](#retrieval)** combines message vectors, sentence groups
   and keyword matches. Each result includes the original message and its ID.
-- **[Bounded context](#retrieval)** fits evidence into a byte budget, including
-  speaker names and dates.
+- **[Bounded context](#retrieval)** fits evidence into a byte or token budget,
+  including speaker names and dates.
 - **[Optional answers](#answering-questions)** can revisit nearby turns or
   search for missing evidence when the first reading needs a second look.
 
@@ -101,6 +101,32 @@ fmt.Println(evidence)
 All three methods embed the question once and search locally. Ranking
 scans the bank, so processing time grows with the number of messages.
 
+### Mixed evidence
+
+Use `Evidence` to search conversations and reference material together.
+It includes nearby turns and combines overlapping passages from the same
+stream. Give each reference its own stream and use a speaker label that
+never appears in a conversation.
+
+```go
+// countTokens is your tokenizer's func(string) int.
+text, err := bank.Evidence(ctx, question, 8000, countTokens)
+if err != nil {
+    return err
+}
+fmt.Println(text)
+```
+
+Pass `nil` to count bytes. By default, Memo searches once. You can pass
+additional search phrases after the counter to retrieve more reference
+passages. Each phrase adds one embedding and one search. When all speakers
+participate in conversations, Memo uses the first pass of `Answer` and
+skips the additional searches.
+
+Small sources can appear in full even when unrelated to the query.
+[Completeness](SPEC.md#mixed-evidence) applies only to the speaker's
+stored messages in this bank. Keep access scopes in separate banks.
+
 ## Answering questions
 
 Set `Config.Generator` when opening the bank. It accepts a `GenerateText`
@@ -138,7 +164,7 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 
 | Benchmark | Cases | Metric | Score |
 |---|---:|---|---:|
-| [SupportBench · generic reader](bench/AUDIT.md#supportbench) | 114 | Accuracy | 57.89% |
+| [SupportBench · single query](bench/DEV.md#library-replay) | 114 | Accuracy | 82.46% |
 | [PrecisionMemBench · plain Recall](bench/AUDIT.md#precisionmembench) | 89 | Pass rate | 76.40% |
 | [LoCoMo · overall](bench/DEV.md#original-full-results) | 1,986 | Accuracy | 80.56% |
 | [LoCoMo · standard](bench/DEV.md#original-full-results) | 1,540 | Accuracy | 77.79% |
@@ -146,6 +172,10 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 | [BEAM · 1M](bench/AUDIT.md#beam-judge) | 700 | Mean rubric score | 55.04% |
 | [BEAM · 10M](bench/AUDIT.md#beam-judge) | 200 | Mean rubric score | 42.57% |
 | [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 1,440 | Recall@10 | 91.67% |
+
+SupportBench used one bank per account, an 8,000-token evidence budget
+and a reader that checks approved exceptions against documented defaults.
+LoCoMo and LongMemEval-S used one 8 KiB packet per question.
 
 ## Performance
 

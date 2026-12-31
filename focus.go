@@ -102,6 +102,10 @@ func packMessages(hits []candidate, query []string, remaining int) string {
 }
 
 func selectMessages(hits []candidate, query []string, remaining int) []Message {
+	return selectMeasured(hits, query, remaining, nil)
+}
+
+func selectMeasured(hits []candidate, query []string, remaining int, count func(string) int) []Message {
 	named := func(h candidate) bool {
 		return slices.Contains(query, strings.ToLower(h.message.Speaker))
 	}
@@ -113,7 +117,7 @@ func selectMessages(hits []candidate, query []string, remaining int) []Message {
 	var messages []Message
 	for i, h := range hits {
 		// Even a one-byte speaker and message need five bytes with separators.
-		if remaining < 5 {
+		if remaining <= 0 || count == nil && remaining < 5 {
 			break
 		}
 		m := h.message
@@ -121,12 +125,21 @@ func selectMessages(hits []candidate, query []string, remaining int) []Message {
 		if selective {
 			full = i < 8 || i < 24 && named(h)
 		}
-		if !full || i >= 3 && len(m.Text) > share {
+		size := len(m.Text)
+		if count != nil && full && i >= 3 {
+			size = count(m.Text)
+		}
+		if !full || i >= 3 && size > share {
 			m.Text = h.excerpt()
 		}
 		day := m.At.Format(time.DateOnly)
 		cost := len(m.Speaker) + len(m.Text) + 3
-		if !days[day] {
+		if count != nil {
+			cost = count(m.Speaker + ": " + m.Text + "\n")
+			if !days[day] {
+				cost += count("[" + day + "]\n")
+			}
+		} else if !days[day] {
 			cost += len(day) + 3
 		}
 		if cost > remaining {

@@ -93,10 +93,22 @@ def evaluate(budget, prepare, reader=READ, output="supportbench-single-dev.json"
     packets = {q["ID"]: evidence(data, traces, q) for q in questions}
     if len(packets) != 114:
         raise ValueError("incomplete sample")
-    run.save(run.ROOT / "source-packets.json", packets)
+    if output == "supportbench-single-dev.json":
+        run.save(run.ROOT / "source-packets.json", packets)
+    elif packets != run.read(run.ROOT / "source-packets.json"):
+        raise ValueError("support evidence changed")
     print("Peak evidence tokens", max(map(count, packets.values())), flush=True)
     if prepare:
         return
+    score(data, packets, reader, budget, output, "support")
+
+
+def score(data, packets, reader, budget, output, fixture):
+    questions = data["Questions"]
+    if set(packets) != {q["ID"] for q in questions} or any(
+        not 0 < count(s) <= 8000 for s in packets.values()
+    ):
+        raise ValueError("invalid evidence")
     prompts = {
         q["ID"]: data["Context"]
         + "\n"
@@ -142,7 +154,7 @@ def evaluate(budget, prepare, reader=READ, output="supportbench-single-dev.json"
             protocol="generic" if reader == READ else "custom",
             rows=results,
             costs=costs + extra,
-            trace=trace_hash(run.ROOT, "support"),
+            trace=trace_hash(run.ROOT, fixture),
         ),
     )
     print(

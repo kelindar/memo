@@ -28,7 +28,8 @@ def batches(texts, limit=10_000_000):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "fixture", choices=("dev", "beam", "beam1M", "beam10M", "xquad", "support")
+        "fixture",
+        choices=("dev", "beam", "beam1M", "beam10M", "xquad", "support", "unified"),
     )
     parser.add_argument("--batch", type=int, default=0)
     parser.add_argument("--budget", type=Decimal, default=Decimal(0))

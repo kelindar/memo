@@ -15,6 +15,7 @@ import (
 // A frozen packet is read once. The optional score input is only used after reading.
 type packetJob struct {
 	ID, Question, Date, Packet string
+	ReaderInstructions         string
 	JudgePrompt                string
 	JudgeModel                 string
 	Grade                      string
@@ -102,6 +103,9 @@ func (r *router) readFrozenPacket(ctx context.Context, j packetJob) (packetResul
 	prompt, err := packetPrompt(j.Question, j.Date, j.Packet)
 	if err != nil {
 		return out, err
+	}
+	if j.ReaderInstructions != "" {
+		prompt = j.ReaderInstructions + "\n" + prompt
 	}
 	raw, err := r.generate(ctx, prompt)
 	if err != nil {

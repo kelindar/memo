@@ -1,6 +1,7 @@
 """Answer fixed packets once with the shared reader and the original QA judges."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import hashlib
 import json
@@ -66,7 +67,7 @@ def references(ds, folder):
                     yield uid, dict(Question=q)
 
 
-def jobs(ds, folder):
+def jobs(ds, folder, fixture=None):
     ids = split(folder)
     scope = ds.removeprefix("beam") + "/"
     selected = (
@@ -74,7 +75,7 @@ def jobs(ds, folder):
         if ds.startswith("beam")
         else set(ids[ds])
     )
-    fixture = ds if ds.startswith("beam") else "dev"
+    fixture = fixture or (ds if ds.startswith("beam") else "dev")
     traces = run.read(folder / f"{fixture}-traces.json")
     rows = []
     for uid, meta in references(ds, folder):
@@ -107,9 +108,20 @@ def main():
     ds = args.dataset
     folder = artifacts(args.full)
     src = jobs(ds, folder)
+    evaluate(
+        ds,
+        folder,
+        src,
+        args.budget,
+        f"{ds}-single-{'full' if args.full else 'dev'}.json",
+    )
+
+
+def evaluate(ds, folder, src, budget, output, fixture=None, workers=1):
     rows = []
     costs = []
-    for i in range(0, len(src), 40):
+
+    def score(i):
         batch = src[i : i + 40]
         key = (
             f"packet-{ds}-{i//40}-"
@@ -119,12 +131,16 @@ def main():
         )
         path = run.ROOT / (key + ".json")
         run.save(path, batch)
-        costs.append(
-            run.invoke(
-                key, args.budget, ["-dataset", "packets", "-bench-output", str(path)]
-            )
+        cost = run.invoke(
+            key, budget, ["-dataset", "packets", "-bench-output", str(path)]
         )
-        for x, y in zip(batch, run.read(Path(str(path) + ".out")), strict=True):
+        return batch, run.read(Path(str(path) + ".out")), cost
+
+    with ThreadPoolExecutor(workers) as pool:
+        batches = list(pool.map(score, range(0, len(src), 40)))
+    for batch, results, cost in batches:
+        costs.append(cost)
+        for x, y in zip(batch, results, strict=True):
             if (
                 x["ID"] != y["ID"]
                 or not y["Answer"]
@@ -133,11 +149,13 @@ def main():
                 raise ValueError("bad answer")
             rows.append(y)
     run.save(
-        folder / f"{ds}-single-{'full' if args.full else 'dev'}.json",
+        folder / output,
         dict(
             rows=rows,
             costs=costs,
-            trace=trace_hash(folder, ds if ds.startswith("beam") else "dev"),
+            trace=trace_hash(
+                folder, fixture or (ds if ds.startswith("beam") else "dev")
+            ),
         ),
     )
     print(
