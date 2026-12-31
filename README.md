@@ -145,3 +145,16 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 | [BEAM · 1M](bench/AUDIT.md#beam-judge) | 700 | Mean rubric score | 55.04% |
 | [BEAM · 10M](bench/AUDIT.md#beam-judge) | 200 | Mean rubric score | 42.57% |
 | [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 1,440 | Recall@10 | 91.67% |
+
+## Performance
+
+`Record` ingested **10,412 messages/s** across 19 session writes in a
+[warm local run](bench/AUDIT.md#performance-and-isolation) with 419 LoCoMo messages.
+The test used Table over mock S3 on Windows with preloaded 512-dimensional
+Qwen3 embeddings. Timings exclude model calls and remote storage latency.
+
+| Operation | Samples | Median | P95 |
+|---|---:|---:|---:|
+| `Recall` | 199 | 1.50 ms | 2.51 ms |
+| `Context` · 8 KiB | 199 | 2.00 ms | 2.51 ms |
+| `Record` return to first completed ranking | 50 | 1.54 ms | 2.04 ms |
