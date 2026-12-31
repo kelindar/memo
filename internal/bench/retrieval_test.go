@@ -1,10 +1,15 @@
 package bench
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"strconv"
 	"testing"
+	"time"
 
+	"github.com/kelindar/memo"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,4 +31,40 @@ func TestVectorCache(t *testing.T) {
 	require.ErrorContains(t, err, "offline")
 	calls, _ := m.usage()
 	require.Zero(t, calls)
+}
+
+func TestPacketLimit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	db, err := openRanks()
+	require.NoError(t, err)
+	defer db.Close()
+	h := History{Cases: []Case{{Question: "Where?"}}}
+	var turns []memo.Message
+	for i := range 30 {
+		turns = append(turns, memo.Message{ID: strconv.Itoa(i), At: time.Unix(int64(i+1), 0), Speaker: "Ana", Text: "I visited Paris with my friends on holiday. " + strconv.Itoa(i)})
+	}
+	h.Messages = [][]memo.Message{turns}
+	embed := func(_ context.Context, texts []string) ([][]float32, error) {
+		v := make([][]float32, len(texts))
+		for i := range v {
+			v[i] = make([]float32, 512)
+			v[i][0] = 1
+		}
+		return v, nil
+	}
+	r := retrieval{ranks: db, embed: embed, limit: DefaultEvidence}
+	large, err := r.packets(t.Context(), h)
+	require.NoError(t, err)
+	require.Len(t, large, 1)
+	assert.Greater(t, len(large[0]), 256)
+	r.limit = 256
+	small, err := r.packets(t.Context(), h)
+	require.NoError(t, err)
+	require.Len(t, small, 1)
+	assert.LessOrEqual(t, len(small[0]), 256)
+	r.embed = nil
+	r.limit = DefaultEvidence
+	again, err := r.packets(t.Context(), h)
+	require.NoError(t, err)
+	assert.Equal(t, large, again)
 }

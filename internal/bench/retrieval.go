@@ -86,11 +86,15 @@ type retrieval struct {
 	ranks   *sql.DB
 	version []byte
 	embed   memo.EmbedBatchFunc
+	limit   int
 }
 
 func (r retrieval) packets(ctx context.Context, h History) ([]string, error) {
 	hash := sha256.New()
 	hash.Write(r.version)
+	if r.limit != DefaultEvidence {
+		fmt.Fprintf(hash, "bytes=%d\n", r.limit)
+	}
 	if err := json.NewEncoder(hash).Encode(h.Messages); err != nil {
 		return nil, err
 	}
@@ -125,7 +129,7 @@ func (r retrieval) packets(ctx context.Context, h History) ([]string, error) {
 				}
 			}
 		}
-		limit := 8192
+		limit := r.limit
 		var count func(string) int
 		var countErr error
 		if c.Prefix != "" {
@@ -147,7 +151,7 @@ func (r retrieval) packets(ctx context.Context, h History) ([]string, error) {
 			return nil, err
 		}
 		packet = c.Prefix + packet
-		if packet == c.Prefix || (count == nil && len(packet) > 8192) || (count != nil && count(packet) > 8000) {
+		if packet == c.Prefix || (count == nil && len(packet) > r.limit) || (count != nil && count(packet) > 8000) {
 			return nil, fmt.Errorf("%s: invalid evidence size", c.ID)
 		}
 		if countErr != nil {

@@ -92,7 +92,6 @@ func (b *Bank) rankVector(ctx context.Context, question string, query []float32)
 	addKeywords(hits, words)
 	slices.SortStableFunc(hits, func(a, b candidate) int { return cmp.Compare(b.score, a.score) })
 	rankDialogue(hits, words)
-	routeDialogue(hits, words)
 	return hits, ctx.Err()
 }
 
@@ -226,13 +225,23 @@ func rankDialogue(hits []candidate, words []string) {
 	})
 	ranks := make(map[int]int, len(hits))
 	pos := 0
+	dialogue := false
 	for j, i := range order {
-		if j > 0 && hits[i].stream != hits[order[j-1]].stream {
-			pos++
+		if j > 0 {
+			prev := hits[order[j-1]]
+			if hits[i].stream != prev.stream {
+				pos++
+			} else if hits[i].message.Speaker != prev.message.Speaker {
+				dialogue = true
+			}
 		}
 		hits[i].position = pos
 		ranks[pos] = i
 		pos++
+	}
+	// Keep positions for rendering, but adjacent passages alone do not imply a reply.
+	if !dialogue {
+		return
 	}
 	for i, h := range hits {
 		neighbor := len(hits)
@@ -248,6 +257,7 @@ func rankDialogue(hits []candidate, words []string) {
 		hits[i].score = cost
 	}
 	slices.SortStableFunc(hits, func(a, b candidate) int { return cmp.Compare(a.score, b.score) })
+	routeDialogue(hits, words)
 }
 
 func routeDialogue(hits []candidate, words []string) {

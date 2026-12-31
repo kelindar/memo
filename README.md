@@ -44,7 +44,7 @@ token and vary by language and tokenizer.
 
 Full evaluations used 512-dimensional Qwen3 embeddings and OpenAI Luna
 for reading and judging where applicable. See [results and methodology](bench/README.md#full-results)
-or run the [default suite](bench/README.md) with
+or run the [six memory benchmarks](bench/README.md) with
 `go run ./cmd/bench run --full`. [XQuAD](bench/AUDIT.md#cross-language-retrieval)
 measures retrieval across twelve directions between four languages.
 

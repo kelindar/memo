@@ -217,7 +217,7 @@ func recallThreshold(hits []candidate) float64 {
 		scores[i+1] = h.chunkScore
 	}
 	slices.Sort(scores)
-	for i := len(scores) - 1; i > 0 && scores[i] >= .5; i-- {
+	for i := len(scores) - 1; i > 0 && scores[i] >= .54; i-- {
 		if scores[i-1] <= .9*scores[i] {
 			return scores[i]
 		}

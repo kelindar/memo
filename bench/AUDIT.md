@@ -168,7 +168,7 @@ storage ACLs, cross-process replication lag or remote durability.
 
 ## Cross-language retrieval
 
-At `dceb9a7`, we indexed all 240 paragraphs in each of four languages from
+We indexed all 240 paragraphs in each of four languages from
 [Google DeepMind XQuAD](https://github.com/google-deepmind/xquad/tree/7d30520c717524000f0d9d2f9c10a069acd9d285).
 Each of the 1,190 aligned questions in each language searched the three
 other languages. A hit means the corresponding paragraph ranked in the
@@ -176,14 +176,20 @@ first ten distinct results before abstention. This measures retrieval only.
 
 | Query language ↓ / corpus → | English | Chinese | Arabic | Russian |
 |---|---:|---:|---:|---:|
-| English | — | 1,077 | 1,076 | 1,083 |
-| Chinese | 1,088 | — | 1,075 | 1,084 |
-| Arabic | 1,067 | 1,056 | — | 1,068 |
-| Russian | 1,085 | 1,077 | 1,067 | — |
+| English | — | 1,187 | 1,188 | 1,189 |
+| Chinese | 1,187 | — | 1,185 | 1,187 |
+| Arabic | 1,180 | 1,176 | — | 1,179 |
+| Russian | 1,188 | 1,182 | 1,184 | — |
 
 Each cell is out of 1,190. Across all twelve directions, Recall@10 was
-**12,903/14,280 (90.36%)**. Translations share questions and paragraphs,
+**14,212/14,280 (99.52%)**. Translations share questions and paragraphs,
 so the comparisons are correlated.
+
+Each paragraph has the same speaker label. The earlier dialogue ranking
+at `dceb9a7` promoted adjacent paragraphs and scored 90.36%. Disabling
+neighbor promotion alone scored 95.39%. Keeping the original hybrid order
+when no stream contains a dialogue scored 99.52%. All runs searched the
+same 240 paragraphs per language using the same cached embeddings.
 
 ## Reproduction
 

@@ -11,7 +11,7 @@ import (
 
 const baselinePath = ".locomo/bench/baseline.json"
 
-var sampleSizes = map[string]int{"supportbench": sizes["supportbench"], "precision": sizes["precision"], "locomo": 400, "longmemeval": 200, "beam1M": 140, "beam10M": 100}
+var sampleSizes = map[string]int{"supportbench": sizes["supportbench"], "precision": sizes["precision"], "realtalk": 160, "locomo": 400, "longmemeval": 200, "beam1M": 140, "beam10M": 100}
 
 func Baseline() (Scores, error) {
 	r, err := ReadReport(baselinePath)
@@ -19,8 +19,9 @@ func Baseline() (Scores, error) {
 		return nil, fmt.Errorf("freeze a full reference with bench baseline FILE: %w", err)
 	}
 	scores := r.Scores()
-	for ds, n := range sampleSizes {
-		if len(scores[ds]) != n || len(r.Results[ds]) != n {
+	for ds := range r.Results {
+		n := sampleSizes[ds]
+		if n == 0 || len(scores[ds]) != n || len(r.Results[ds]) != n {
 			return nil, fmt.Errorf("incomplete baseline for %s", ds)
 		}
 	}
@@ -29,6 +30,9 @@ func Baseline() (Scores, error) {
 
 // Freeze is explicit so a candidate can never change its own comparison set.
 func (r Report) Freeze() error {
+	if r.EvidenceBytes != 0 && r.EvidenceBytes != DefaultEvidence {
+		return fmt.Errorf("baseline requires the default evidence budget")
+	}
 	if !r.Full() || len(r.Results) != len(sizes) {
 		return fmt.Errorf("expected a complete reference for every suite")
 	}
@@ -67,7 +71,7 @@ func sample(ds string, rows []Result, n int) ([]Result, error) {
 	for _, r := range rows {
 		key, kind := r.ID, r.Kind
 		switch ds {
-		case "locomo":
+		case "locomo", "realtalk":
 			if r.Category < 1 || r.Category > 5 {
 				return nil, fmt.Errorf("invalid category for %s", r.ID)
 			}

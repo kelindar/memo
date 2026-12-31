@@ -57,15 +57,31 @@ func (c Case) readerPrompt(packet string) string {
 func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge string) (Result, error) {
 	row := Result{Kind: c.Kind, ID: c.ID, Question: c.Question, Category: c.Category, Packet: packet}
 	var reply struct{ Answer string }
-	if err := m.ask(ctx, c.readerPrompt(packet), &reply); err != nil {
+	prompt := c.readerPrompt(packet)
+	if err := m.ask(ctx, prompt, &reply); err != nil {
 		return row, err
 	}
 	if strings.TrimSpace(reply.Answer) == "" {
-		return row, fmt.Errorf("empty answer")
+
+		if err := m.ask(ctx, prompt+answerFormat, &reply); err != nil {
+			return row, err
+		}
+		if strings.TrimSpace(reply.Answer) == "" {
+			return row, fmt.Errorf("empty answer")
+		}
 	}
-	row.Answer = reply.Answer
 	var err error
+	row.Answer = reply.Answer
 	switch ds {
+	case "realtalk":
+		var grade struct{ Score *float64 }
+		if err = m.ask(ctx, fmt.Sprintf(realJudge, c.Question, c.Reference, row.Answer), &grade); err != nil {
+			return row, err
+		}
+		if grade.Score == nil || *grade.Score < 0 || *grade.Score > 1 {
+			return row, fmt.Errorf("invalid REALTALK score")
+		}
+		row.Score = *grade.Score
 	case "supportbench":
 		q := c.Reference.(supportQuestion)
 		prompt := strings.NewReplacer("{query}", q.Question, "{gold}", q.Gold, "{trap}", q.Trap, "{answer}", row.Answer).Replace(judge)

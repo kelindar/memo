@@ -159,6 +159,8 @@ func TestRecallThreshold(t *testing.T) {
 		want   float64
 	}{
 		{"weak", []float64{.35, .1}, math.Inf(1)},
+		{"below floor", []float64{.53, .3}, math.Inf(1)},
+		{"at floor", []float64{.54, .3}, .54},
 		{"ties", []float64{.32, .81, .81}, .81},
 		{"one", []float64{.78}, .78},
 		{"cluster", []float64{.71, .75, .43, .28}, .71},

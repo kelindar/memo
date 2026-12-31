@@ -22,6 +22,8 @@ func histories(ds string, selected map[string]float64, visit func(History) error
 		return selected == nil || ok
 	}
 	switch ds {
+	case "realtalk":
+		return realTalk(include, visit)
 	case "locomo":
 		return locomoHistories(include, visit)
 	case "longmemeval":

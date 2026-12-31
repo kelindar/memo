@@ -3,6 +3,7 @@ package bench
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -38,20 +39,24 @@ func openRanks() (*sql.DB, error) {
 	return db, nil
 }
 
-var sizes = map[string]int{"supportbench": 114, "precision": 89, "locomo": 1986, "longmemeval": 500, "beam1M": 700, "beam10M": 200}
+var sizes = map[string]int{"supportbench": 114, "precision": 89, "realtalk": 728, "locomo": 1986, "longmemeval": 500, "beam1M": 700, "beam10M": 200}
 
 func Suites() []string {
 	return slices.Sorted(maps.Keys(sizes))
 }
 
+const DefaultEvidence = 8192
+
 type Report struct {
-	Internal bool `json:",omitempty"`
-	Results  map[string][]Result
-	Calls    int
-	USD      float64
+	EvidenceBytes int
+	Internal      bool `json:",omitempty"`
+	Results       map[string][]Result
+	Calls         int
+	USD           float64
 }
 
 type Options struct {
+	EvidenceBytes  int
 	Full           bool
 	SinglePass     bool
 	Budget         float64
@@ -65,12 +70,24 @@ func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 	if math.IsNaN(budget) || budget < 0 || budget >= 0.10 {
 		return report, fmt.Errorf("budget must be zero or below $0.10")
 	}
+	if opts.EvidenceBytes == 0 {
+		opts.EvidenceBytes = DefaultEvidence
+	}
+	if opts.EvidenceBytes < 1 || opts.EvidenceBytes > 48*1024 {
+		return report, fmt.Errorf("evidence must be between 1 and 49152 bytes")
+	}
+	report.EvidenceBytes = opts.EvidenceBytes
 	var base Scores
 	var err error
 	if !full {
 		base, err = Baseline()
 		if err != nil {
 			return report, err
+		}
+		for _, ds := range datasets {
+			if len(base[ds]) == 0 {
+				return report, fmt.Errorf("missing frozen reference for %s", ds)
+			}
 		}
 	}
 	db, err := openResponses()
@@ -94,7 +111,7 @@ func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 	if !opts.FillEmbeddings {
 		m.routerKey = ""
 	}
-	r := retrieval{ranks, rev, m.vectors}
+	r := retrieval{ranks, rev, m.vectors, opts.EvidenceBytes}
 	if opts.FillEmbeddings && budget > 0 {
 		// Accounts share manuals. Serialize cache fills to avoid paying for them twice.
 		var fill sync.Mutex
@@ -172,7 +189,7 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 	var rows []Result
 	err = visitHistories(ctx, ds, selected, func(ctx context.Context, h History) error {
 		if !singlePass && h.datedConversation() {
-			results, err := m.dated(ctx, ds, h, r.embed)
+			results, err := m.dated(ctx, ds, h, r.limit, r.embed)
 			if err != nil {
 				return err
 			}
@@ -185,16 +202,25 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 		if err != nil {
 			return err
 		}
+		// Limit concurrent model requests across the three active histories.
+		group, ctx := errgroup.WithContext(ctx)
+		group.SetLimit(2)
 		for i, c := range h.Cases {
-			row, err := m.evaluate(ctx, ds, c, packets[i], judge)
-			if err != nil {
-				return fmt.Errorf("%s: %w", c.ID, err)
+			if ctx.Err() != nil {
+				break
 			}
-			mu.Lock()
-			rows = append(rows, row)
-			mu.Unlock()
+			group.Go(func() error {
+				row, err := m.evaluate(ctx, ds, c, packets[i], judge)
+				if err != nil {
+					return fmt.Errorf("%s: %w", c.ID, err)
+				}
+				mu.Lock()
+				rows = append(rows, row)
+				mu.Unlock()
+				return nil
+			})
 		}
-		return nil
+		return group.Wait()
 	})
 	return rows, err
 }
@@ -205,15 +231,28 @@ func (h History) datedConversation() bool {
 	})
 }
 
+const answerFormat = "\nReturn a non-empty string in the answer field, including when abstaining."
+
 // Explicit question dates let the public reader resolve updates and retries.
 // Keep the original packet in the report for comparison with the single pass.
-func (m *models) dated(ctx context.Context, ds string, h History, embed memo.EmbedBatchFunc) ([]Result, error) {
+func (m *models) dated(ctx context.Context, ds string, h History, limit int, embed memo.EmbedBatchFunc) ([]Result, error) {
 	var first string
 	generate := memo.GenerateFunc(func(ctx context.Context, prompt string) (string, error) {
 		if first == "" {
 			first = prompt
 		}
-		return m.generate(ctx, prompt)
+		raw, err := m.generate(ctx, prompt)
+		if err != nil {
+			return "", err
+		}
+		// Even an explicit abstention must supply the string required by AnswerAt.
+		if strings.HasPrefix(prompt, reader.Read) || strings.HasPrefix(prompt, reader.Reason) || strings.HasPrefix(prompt, reader.Nearby) {
+			var reply struct{ Answer string }
+			if json.Unmarshal([]byte(raw), &reply) == nil && strings.TrimSpace(reply.Answer) == "" {
+				return m.generate(ctx, prompt+answerFormat)
+			}
+		}
+		return raw, nil
 	})
 	bank, closeBank, err := openBank(ctx, embed, generate)
 	if err != nil {
@@ -232,13 +271,13 @@ func (m *models) dated(ctx context.Context, ds string, h History, embed memo.Emb
 			return nil, err
 		}
 		first = ""
-		answer, err := bank.AnswerAt(ctx, c.Question, at, 8192)
+		answer, err := bank.AnswerAt(ctx, c.Question, at, limit)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", c.ID, err)
 		}
 		suffix := strings.TrimPrefix(c.readerPrompt(""), reader.Read)
 		packet := strings.TrimSuffix(strings.TrimPrefix(first, reader.Read), suffix)
-		if packet == "" || len(packet) > 8192 || c.readerPrompt(packet) != first {
+		if packet == "" || len(packet) > limit || c.readerPrompt(packet) != first {
 			return nil, fmt.Errorf("%s: invalid first reading", c.ID)
 		}
 		score, err := m.grade(ctx, ds, c, answer)

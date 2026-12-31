@@ -2,7 +2,7 @@
 
 Before merging a retrieval or reader change, run `go run ./cmd/bench`
 from the repository root. Check the paired stratified results for
-SupportBench, PrecisionMemBench, LoCoMo, LongMemEval-S and both BEAM scales.
+SupportBench, PrecisionMemBench, LoCoMo, REALTALK, LongMemEval-S and both BEAM scales.
 Preserve the embedding cache. Report missing inputs and regressions.
 Avoid paid full judging when the sample shows no improvement.
 
@@ -13,7 +13,7 @@ reference and freeze it with
 baseline throughout an experiment. Refresh only after full validation.
 
 The internal check covers all SupportBench and PrecisionMemBench cases.
-It samples LoCoMo by category and conversation, LongMemEval-S by type and
+It samples LoCoMo and REALTALK by category and conversation, LongMemEval-S by type and
 abstention, and complete BEAM histories by domain. Within each group,
 systematic sampling spreads cases across prior scores. Changes in the
 candidate never influence selection. Confirm changes on full runs.

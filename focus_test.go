@@ -127,3 +127,20 @@ func TestRouteDialogue(t *testing.T) {
 		assert.Equal(t, "last week", hits[1].message.Text)
 	}
 }
+
+func TestIndependentPassages(t *testing.T) {
+	hits := []candidate{
+		{stream: "a", message: Message{ID: "3", Speaker: "manual"}},
+		{stream: "b", message: Message{ID: "1", Speaker: "notes"}},
+		{stream: "a", message: Message{ID: "1", Speaker: "manual"}},
+		{stream: "b", message: Message{ID: "2", Speaker: "notes"}},
+		{stream: "b", message: Message{ID: "3", Speaker: "notes"}},
+		{stream: "a", message: Message{ID: "2", Speaker: "manual"}},
+	}
+	want := append([]candidate(nil), hits...)
+	for i, p := range []int{2, 4, 0, 5, 6, 1} {
+		want[i].position = p
+	}
+	rankDialogue(hits, terms("manual"))
+	assert.Equal(t, want, hits)
+}

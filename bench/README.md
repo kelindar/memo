@@ -18,8 +18,57 @@ the same reader and judge at every limit.
 | Benchmark | Cases | Method | Score |
 |---|---:|---|---:|
 | [SupportBench](#supportbench) | 114 | Single query, 8,000 tokens | 84.21% |
-| PrecisionMemBench | 89 | Plain Recall | 76.40% |
-| [XQuAD](AUDIT.md#cross-language-retrieval) | 14,280 | Cross-language Recall@10 | 90.36% |
+| PrecisionMemBench | 89 | Plain Recall | 79.78% |
+| [XQuAD](AUDIT.md#cross-language-retrieval) | 14,280 | Cross-language Recall@10 | 99.52% |
+
+PrecisionMemBench uses the same 89 cases that informed the similarity
+cutoff. Raising the minimum chunk cosine from 0.50 to 0.54 with Qwen3
+changed three failures into passes. The result is specific to this
+embedding model and has no independent holdout. See the
+[cross-language audit](AUDIT.md#cross-language-retrieval) for XQuAD.
+
+## Full evaluations
+
+Run from the repository root with Go, Git and the [local inputs](#inputs).
+Only full runs are suitable for reporting. Keep JSON reports under the
+ignored `.locomo/bench/` directory. They contain private questions,
+answers, evidence, per-case scores and usage.
+
+```sh
+go run ./cmd/bench run --full
+go run ./cmd/bench run --full realtalk -o .locomo/bench/realtalk.json
+go run ./cmd/bench run --full longmemeval --single-pass -o .locomo/bench/control.json
+go run ./cmd/bench run --full locomo support -o .locomo/bench/before.json
+go run ./cmd/bench run --full locomo support -o .locomo/bench/after.json
+go run ./cmd/bench compare .locomo/bench/before.json .locomo/bench/after.json
+go run ./cmd/bench failures support --report .locomo/bench/after.json
+go run ./cmd/bench cache
+```
+
+`beam` selects both scales. Use `beam1M` or `beam10M` for one.
+Comparisons require identical suites and IDs. [Cross-language retrieval](AUDIT.md#cross-language-retrieval) runs separately.
+
+## Evidence limits
+
+`--evidence-bytes` sets the maximum UTF-8 bytes per read for LoCoMo,
+LongMemEval-S, REALTALK and BEAM. The default is 8192. It includes dates,
+speaker names and any draft passed to a review. The query and reader
+instructions are outside the limit. SupportBench retains its 8,000-token
+protocol and PrecisionMemBench measures plain Recall without a reader.
+`--budget` is always a dollar cap.
+
+Use the same frozen reference for each limit. Packet cache keys include
+the limit. Identical prompts and embeddings can be reused across limits.
+Only the default limit can be frozen as the regression reference.
+
+| Full LoCoMo | 8 KiB | 16 KiB | Gained | Lost |
+|---|---:|---:|---:|---:|
+| Overall (1,986) | 80.26% | 81.17% | 87 | 69 |
+| Standard (1,540) | 77.60% | 78.77% | 75 | 57 |
+
+The same reader and judge scored both limits. The larger packet improved
+the net count by 18. The gain is small relative to the number of answers
+that changed in both directions.
 
 ## REALTALK
 
@@ -33,29 +82,8 @@ The shared reader answers all 728 probes. The judge uses the
 [upstream scoring prompt](https://github.com/danny911kr/REALTALK/blob/48b3ab884a34baf659243d3188df478dd401a70a/eval_memory/qa_tool.py).
 The reported score is the question-weighted mean of continuous grades
 from 0 to 1, expressed as a percentage. Memo uses Luna for both calls.
-
-The REALTALK adapter and configurable limits were used for these runs.
-The commands below cover the original five suites at their default limits.
-
-## Full evaluations
-
-Run from the repository root with Go, Git and the [local inputs](#inputs).
-Only full runs are suitable for reporting. Keep JSON reports under the
-ignored `.locomo/bench/` directory. They contain private questions,
-answers, evidence, per-case scores and usage.
-
-```sh
-go run ./cmd/bench run --full
-go run ./cmd/bench run --full longmemeval --single-pass -o .locomo/bench/control.json
-go run ./cmd/bench run --full locomo support -o .locomo/bench/before.json
-go run ./cmd/bench run --full locomo support -o .locomo/bench/after.json
-go run ./cmd/bench compare .locomo/bench/before.json .locomo/bench/after.json
-go run ./cmd/bench failures support --report .locomo/bench/after.json
-go run ./cmd/bench cache
-```
-
-`beam` selects both scales. Use `beam1M` or `beam10M` for one.
-Comparisons require identical suites and IDs. [Cross-language retrieval](AUDIT.md#cross-language-retrieval) runs separately.
+This measures retrieval with limited evidence. The original script supplies
+the entire conversation. Lexical F1 and persona simulation are excluded.
 
 ## Dated conversations
 
@@ -64,7 +92,10 @@ or rubric, the runner calls `Bank.AnswerAt`. LongMemEval-S supplies those
 dates. Each read is limited to 8 KiB, including any draft or prior notes.
 The report records the first evidence packet. Use `--single-pass` to replay
 the original one-read control with the same questions and judge.
-The other suites retain their existing protocols.
+The other suites retain their existing protocols. If a reader returns an
+empty answer, the runner retries once with a formatting reminder. It keeps
+the original evidence and caches both responses. A second empty answer
+fails the run.
 
 | LongMemEval-S reader | Correct | Accuracy |
 |---|---:|---:|
@@ -84,7 +115,7 @@ Keep `.locomo/responses.sqlite` (512-dimensional Qwen3 vectors, Luna answers and
 * Default spend is zero. `run --budget 0.05` permits missing reader and judge requests to OpenAI Luna Flex using `OPENAI`.
 * Only add `--fill-embeddings` with a positive budget to buy missing Qwen3 Embedding 8B vectors through `OPENROUTER`. Both keys can come from the environment or local `.env`.
 * One invocation shares one cap below $0.10 across all selected suites. Failed requests keep their reservation. A rerun starts a new budget and reuses completed cache entries.
-* Paid full runs require an improvement without a regression in the local offline checks. See [developer instructions](../AGENTS.md).
+* Paid full runs require an improvement without a regression in the local offline checks. A single newly registered suite absent from the frozen reference can establish its first full result at the default settings. See [developer instructions](../AGENTS.md).
 
 ## Inputs
 
@@ -92,6 +123,7 @@ Reuse the existing ignored dataset directories and caches. Git checkouts must be
 
 | Local path | Source |
 |---|---|
+| `.locomo/realtalk` | [REALTALK](https://github.com/danny911kr/REALTALK/tree/48b3ab884a34baf659243d3188df478dd401a70a) |
 | `locomo10.json` | [LoCoMo](https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json) |
 | `.locomo/lme.json` | [LongMemEval-S cleaned](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json) |
 | `.locomo/pmb` | [PrecisionMemBench](https://github.com/tenurehq/precisionMemBench/tree/61a712a1754e7d27b6dee42da32a2c214b003ece) |

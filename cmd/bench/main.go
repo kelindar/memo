@@ -29,12 +29,16 @@ func main() {
 func command() *cobra.Command {
 	var full, fill, singlePass bool
 	var budget float64
+	var evidence int
 	var output string
 	root := &cobra.Command{Use: "bench", Short: "Run Memo's fixed regression samples offline", SilenceUsage: true, Args: cobra.NoArgs}
-	run := &cobra.Command{Use: "run [support precision locomo longmemeval beam beam1M beam10M]", Short: "Measure selected suites or all five", RunE: func(cmd *cobra.Command, args []string) error {
+	run := &cobra.Command{Use: "run [support precision locomo longmemeval realtalk beam beam1M beam10M]", Short: "Measure selected suites or all suites", RunE: func(cmd *cobra.Command, args []string) error {
 		ds, err := selectSuites(args)
 		if err != nil {
 			return err
+		}
+		if evidence <= 0 {
+			return fmt.Errorf("evidence bytes must be positive")
 		}
 		if output == "" {
 			output = smokePath
@@ -49,19 +53,28 @@ func command() *cobra.Command {
 			}
 		}
 		if full && budget > 0 {
-			smoke, err := bench.Run(cmd.Context(), ds, bench.Options{SinglePass: singlePass, Progress: cmd.ErrOrStderr()})
-			if err != nil {
-				return fmt.Errorf("offline smoke gate: %w", err)
-			}
-			improved, err := display(smoke, false)
+			base, err := bench.Baseline()
 			if err != nil {
 				return err
 			}
-			if !improved {
-				return fmt.Errorf("no sample improvement, skipping paid full run")
+			// A newly registered suite has no previous score to improve on.
+			if len(ds) == 1 && len(base) == len(suites)-1 && len(base[ds[0]]) == 0 && evidence == bench.DefaultEvidence && !singlePass {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Initial full evaluation of", ds[0])
+			} else {
+				smoke, err := bench.Run(cmd.Context(), ds, bench.Options{EvidenceBytes: evidence, SinglePass: singlePass, Progress: cmd.ErrOrStderr()})
+				if err != nil {
+					return fmt.Errorf("offline smoke gate: %w", err)
+				}
+				improved, err := summary(smoke, base)
+				if err != nil {
+					return err
+				}
+				if !improved {
+					return fmt.Errorf("no sample improvement, skipping paid full run")
+				}
 			}
 		}
-		r, err := bench.Run(cmd.Context(), ds, bench.Options{Full: full, SinglePass: singlePass, Budget: budget, FillEmbeddings: fill, Progress: cmd.ErrOrStderr()})
+		r, err := bench.Run(cmd.Context(), ds, bench.Options{EvidenceBytes: evidence, Full: full, SinglePass: singlePass, Budget: budget, FillEmbeddings: fill, Progress: cmd.ErrOrStderr()})
 		fmt.Printf("%d API calls   $%.6f accounted\n", r.Calls, r.USD)
 		if err != nil {
 			return err
@@ -73,6 +86,7 @@ func command() *cobra.Command {
 		_, err = display(r, full)
 		return err
 	}}
+	run.Flags().IntVar(&evidence, "evidence-bytes", bench.DefaultEvidence, "per-read byte limit (excludes SupportBench tokens and PrecisionMemBench Recall)")
 	run.Flags().BoolVar(&full, "full", false, "score every case in the selected suites")
 	run.Flags().BoolVar(&singlePass, "single-pass", false, "use the original one-read control for dated questions")
 	run.Flags().BoolVar(&fill, "fill-embeddings", false, "allow missing Qwen vectors to use the same budget")

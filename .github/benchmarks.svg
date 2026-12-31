@@ -90,13 +90,13 @@
   <g transform="translate(0 735)">
     <text class="name" x="45" y="-4">PrecisionMemBench</text>
     <text class="sub" x="45" y="22">Pass rate · 89</text>
-    <text x="655" y="-3" text-anchor="middle">76.40%</text>
+    <text x="655" y="-3" text-anchor="middle">79.78%</text>
     <text class="sub" x="655" y="23" text-anchor="middle">Plain Recall</text>
   </g>
   <g transform="translate(0 817)">
     <text class="name" x="45" y="-4">XQuAD</text>
     <text class="sub" x="45" y="22">Recall@10 · 14,280</text>
-    <text x="655" y="-3" text-anchor="middle">90.36%</text>
+    <text x="655" y="-3" text-anchor="middle">99.52%</text>
     <text class="sub" x="655" y="23" text-anchor="middle">Cross-language retrieval</text>
   </g>
   </g>
