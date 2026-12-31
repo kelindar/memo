@@ -177,7 +177,7 @@ SupportBench used one bank per account, an 8,000-token evidence budget
 and a reader that checks approved exceptions against documented defaults.
 LoCoMo and LongMemEval-S used one 8 KiB packet per question.
 
-Run `python bench/run.py` for the [stratified smoke test](bench/README.md#smoke-test).
+Run `go run ./cmd/bench` for the [stratified smoke test](bench/README.md#smoke-test).
 It covers all five memory benchmarks, including both BEAM scales, and
 uses cached embeddings, answers and judgments by default.
 

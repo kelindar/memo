@@ -1,5 +1,9 @@
 # Memory benchmark results
 
+These are historical experiments. For the current five-suite harness and
+cache setup, see [Memo benchmarks](bench/README.md). The older commands and
+experimental probes are available at Git revision `fbfb403`.
+
 ## Content-only PrecisionMemBench
 
 **Current plain Recall scored 68/89 (76.40%)**, including 61/77 single cases and 7/12 session turns. The pinned upstream assertions verified the returned IDs. The library keeps a leading group of strong chunk similarities in hybrid order. A relative gap of 10% and a floor of 0.50 were calibrated on this fixture with Qwen3. Other models may require recalibration. The catalog-assisted Lookup diagnostic scored 83/89.

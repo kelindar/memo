@@ -1,5 +1,9 @@
 # Retrieval and evaluation audit
 
+This audit records earlier protocols and reproduction commands from
+revision `fbfb403`. See [the Go harness](README.md) for the current
+single-bank evaluation.
+
 The original SupportBench run used two additional document searches and
 a support-specific answer prompt. Its result describes that workflow.
 The current runner uses the original question for both collections and a

@@ -1,5 +1,9 @@
 # Fixed development checks
 
+This is a record of earlier evaluations. The commands below refer to revision
+`fbfb403`. Use [the Go harness](README.md) for current runs and see
+[Library replay](#library-replay) for the single-query results.
+
 Run from the repository root. These checks use the same Table-backed ranking
 and Qwen3 512-dimensional inputs for each bank. No generator is available to
 the ingestion or ranking test. All grading happens after retrieval.

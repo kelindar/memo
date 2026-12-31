@@ -10,12 +10,14 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"github.com/stretchr/testify/require"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 // Cached vectors are loaded before timing. This exercises Record and the public
