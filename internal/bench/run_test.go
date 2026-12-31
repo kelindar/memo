@@ -1,93 +1,44 @@
 package bench
 
 import (
-	"fmt"
+	"context"
 	"math"
-	"slices"
-	"strconv"
 	"testing"
+	"time"
 
+	"github.com/kelindar/memo"
+	"github.com/kelindar/memo/internal/reader"
 	"github.com/stretchr/testify/require"
 )
 
-func TestSmokeSamples(t *testing.T) {
-	var rows []Result
-	for i := range 500 {
-		kind := "common"
-		if i < 100 {
-			kind = "rare"
-		}
-		rows = append(rows, Result{ID: strconv.Itoa(i), Kind: kind, Score: float64(i%5) / 4})
+func TestDatedConversation(t *testing.T) {
+	m := testModels(t, 0)
+	c := Case{ID: "q", Date: "2026-02-02", Question: "Where is Ana?", Reference: "Paris"}
+	h := History{Cases: []Case{c}, Messages: [][]memo.Message{{{ID: "a", At: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), Speaker: "Ana", Text: "I moved from Lyon to Paris."}}}}
+	require.True(t, h.datedConversation())
+	for _, other := range []Case{{}, {Date: c.Date, Instructions: "custom"}, {Date: c.Date, Rubric: []string{"rule"}}, {Date: c.Date, Prefix: "context"}} {
+		require.False(t, History{Cases: []Case{other}}.datedConversation())
 	}
-	selected, err := sample("longmemeval", rows, 200)
-	require.NoError(t, err)
-	slices.Reverse(rows)
-	again, err := sample("longmemeval", rows, 200)
-	require.NoError(t, err)
-	require.Equal(t, selected, again)
-	rare, misses := 0, 0
-	for _, r := range selected {
-		i, _ := strconv.Atoi(r.ID)
-		if i < 100 {
-			rare++
-		}
-		if r.Score == 0 {
-			misses++
-		}
-	}
-	require.Equal(t, 40, rare)
-	require.Equal(t, 40, misses)
-	r := Report{Results: map[string][]Result{"longmemeval": rows}}
-	require.True(t, r.Full())
-	require.Error(t, r.Freeze())
-	r.Internal = true
-	require.False(t, r.Full())
-}
-
-func TestWholeHistories(t *testing.T) {
-	var rows []Result
-	for i := range 10 {
-		for j := range 20 {
-			rows = append(rows, Result{ID: fmt.Sprintf("10M/%d/%d/%d", i, j/2, j%2), Kind: "general"})
-		}
-	}
-	selected, err := sample("beam10M", rows, 100)
-	require.NoError(t, err)
-	counts := map[string]int{}
-	for _, r := range selected {
-		counts[r.ID[:5]]++
-	}
-	require.Len(t, counts, 5)
-	for _, n := range counts {
-		require.Equal(t, 20, n)
-	}
-	_, err = sample("beam10M", rows[1:], 100)
-	require.Error(t, err)
-}
-
-func TestBeamDomainMix(t *testing.T) {
-	var rows []Result
-	for i := range 35 {
-		kind := strconv.Itoa(i)
-		if i < 5 {
-			kind = "Coding"
-		} else if i < 10 {
-			kind = "Math"
-		}
-		for j := range 20 {
-			rows = append(rows, Result{ID: fmt.Sprintf("1M/%d/%d/%d", i, j/2, j%2), Kind: kind})
-		}
-	}
-	selected, err := sample("beam1M", rows, sampleSizes["beam1M"])
-	require.NoError(t, err)
-	var counts [3]int
-	for _, r := range selected {
-		var history int
-		_, err := fmt.Sscanf(r.ID, "1M/%d/", &history)
+	const packet = "[2026-02-01]\nAna: I moved from Lyon to Paris.\n"
+	const draft = `{"answer":"Lyon","notes":["Lyon","Paris"],"abstain":false}`
+	for prompt, reply := range map[string]string{
+		c.readerPrompt(packet): draft,
+		reader.Update + draft + "\nQuestion from user on 2026-02-02: Where is Ana?": `{"kind":"update","old":"Lyon","new":"Paris","correction":"Paris"}`,
+		longJudgePrompt(c, "Paris"): `{"correct":true}`,
+	} {
+		_, err := m.db.Exec("INSERT INTO responses VALUES(?,?)", responseKey(prompt), []byte(reply))
 		require.NoError(t, err)
-		counts[min(history/5, 2)]++
 	}
-	require.Equal(t, [3]int{20, 20, 100}, counts)
+	rows, err := m.dated(t.Context(), "longmemeval", h, func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i := range out {
+			out[i] = make([]float32, 512)
+			out[i][0] = 1
+		}
+		return out, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []Result{{ID: c.ID, Question: c.Question, Answer: "Paris", Score: 1, Packet: packet}}, rows)
 }
 
 func TestBudget(t *testing.T) {

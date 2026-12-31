@@ -142,6 +142,8 @@ fmt.Println(answer)
 
 Use `bank.AnswerAt(ctx, question, at, 8<<10)` for questions relative to a
 specific date. Memo uses the calendar date in the supplied time zone.
+When the reader provides notes, Memo checks for later updates to a fact.
+If the reader abstains, Memo can compare its notes with a second answer.
 
 A zero byte limit defaults to 8 KiB **per reading**. Evidence includes
 dates, speakers and any draft. The question, instructions and output are
@@ -168,15 +170,16 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 | PrecisionMemBench · plain Recall | 89 | Pass rate | 76.40% |
 | LoCoMo · overall | 1,986 | Accuracy | 80.26% |
 | LoCoMo · standard | 1,540 | Accuracy | 77.60% |
-| LongMemEval-S | 500 | Accuracy | 88.40% |
+| [LongMemEval-S · AnswerAt](bench/README.md#dated-conversations) | 500 | Accuracy | 90.60% |
 | BEAM · 1M | 700 | Mean rubric score | 56.53% |
 | BEAM · 10M | 200 | Mean rubric score | 43.74% |
 | [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 14,280 | Recall@10 | 90.36% |
 
-Full runs at `dceb9a7` used 512-dimensional Qwen3 embeddings and OpenAI Luna
+Full runs used 512-dimensional Qwen3 embeddings and OpenAI Luna
 for reading and judging where applicable. SupportBench used one bank per
 account and an 8,000-token evidence limit. LoCoMo, LongMemEval-S and BEAM
-used 8 KiB per question. LoCoMo standard excludes adversarial questions.
+used 8 KiB per read. LongMemEval-S supplies a question date, so `AnswerAt`
+can review the answer or retry. LoCoMo standard excludes adversarial questions.
 
 Run the [five memory benchmarks](bench/README.md) with
 `go run ./cmd/bench run --full`. XQuAD measures retrieval across all

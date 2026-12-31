@@ -22,6 +22,8 @@ func (b *Bank) Answer(ctx context.Context, question string, maxBytes int) (strin
 // AnswerAt uses the calendar date at the supplied location for relative questions.
 // A zero date omits the reference. Each reading gets at most maxBytes of evidence
 // including any draft. Zero defaults to 8 KiB. Instructions and question are extra.
+// With a reference date, Memo checks dated notes for updates and reconciles
+// uncertain answers with the retry. Without one, it can expand the search.
 // Up to four generator calls and two additional search embeddings may be used.
 func (b *Bank) AnswerAt(ctx context.Context, question string, at time.Time, maxBytes int) (string, error) {
 	if b.cfg.Generator == nil {
@@ -55,8 +57,12 @@ func (b *Bank) AnswerAt(ctx context.Context, question string, at time.Time, maxB
 	if draft.Abstain == nil || len(hits) == 0 {
 		return draft.Answer, nil
 	}
+	dated := !at.IsZero() && len(draft.Notes) > 0
 	if *draft.Abstain {
-		return b.retry(ctx, hits, question, suffix, draft.Answer, maxBytes)
+		return b.retry(ctx, hits, question, suffix, draft, maxBytes, dated)
+	}
+	if dated {
+		return b.reviewUpdate(ctx, draft, suffix, maxBytes)
 	}
 	extra, err := b.expand(ctx, question, query)
 	if err != nil {
@@ -77,7 +83,32 @@ func (b *Bank) AnswerAt(ctx context.Context, question string, at time.Time, maxB
 	return reviewed.Answer, err
 }
 
-func (b *Bank) retry(ctx context.Context, hits []candidate, question, suffix, draft string, maxBytes int) (string, error) {
+// With an as-of date, check for a superseded fact instead of expanding the query.
+func (b *Bank) reviewUpdate(ctx context.Context, draft reading, suffix string, limit int) (string, error) {
+	if len(draft.raw) > limit {
+		return draft.Answer, nil
+	}
+	var change struct{ Kind, Old, New, Correction string }
+	if _, err := b.generate(ctx, reader.Update+draft.raw+suffix, &change); err != nil {
+		return "", err
+	}
+	if change.Kind != "update" || change.Old == "" || change.New == "" || change.Old == change.New || strings.TrimSpace(change.Correction) == "" {
+		return draft.Answer, nil
+	}
+	var notes []string
+	if json.Unmarshal(draft.Notes, &notes) != nil {
+		return draft.Answer, nil
+	}
+	quotes := func(value string) bool {
+		return slices.ContainsFunc(notes, func(note string) bool { return strings.Contains(note, value) })
+	}
+	if !quotes(change.Old) || !quotes(change.New) {
+		return draft.Answer, nil
+	}
+	return change.Correction, nil
+}
+
+func (b *Bank) retry(ctx context.Context, hits []candidate, question, suffix string, draft reading, maxBytes int, dated bool) (string, error) {
 	words := terms(question)
 	original := packMessages(hits, words, maxBytes)
 	next, err := b.read(ctx, reader.Reason+original+suffix)
@@ -93,26 +124,45 @@ func (b *Bank) retry(ctx context.Context, hits []candidate, question, suffix, dr
 	if speakerConflict(hits, words, next.Answer) {
 		data, _ := json.Marshal(map[string]string{"question": question, "reply": next.Answer})
 		if len(data) > maxBytes {
-			return draft, nil
+			return draft.Answer, nil
 		}
 		var check struct{ Matches *bool }
-		if err := b.generate(ctx, reader.Scope+string(data), &check); err != nil {
+		if _, err := b.generate(ctx, reader.Scope+string(data), &check); err != nil {
 			return "", err
 		}
 		if check.Matches == nil {
 			return "", errors.New("memo: missing scope decision")
 		}
 		if !*check.Matches {
-			return draft, nil
+			return draft.Answer, nil
 		}
+		return next.Answer, nil
 	}
-	return next.Answer, nil
+	if !dated {
+		return next.Answer, nil
+	}
+	second, _ := json.Marshal(next.Answer)
+	packet := "First: " + draft.raw + "\nSecond: " + string(second)
+	if len(packet) > maxBytes {
+		return next.Answer, nil
+	}
+	var verdict struct{ Answer *string }
+	if _, err := b.generate(ctx, reader.Confirm+packet+suffix, &verdict); err != nil {
+		return "", err
+	}
+	if verdict.Answer == nil {
+		return "", errors.New("memo: missing confirmation")
+	}
+	if strings.TrimSpace(*verdict.Answer) == "" {
+		return next.Answer, nil
+	}
+	return *verdict.Answer, nil
 }
 
 // Check both complementary searches before scanning the table again.
 func (b *Bank) expand(ctx context.Context, question string, query []float32) ([][]candidate, error) {
 	var plan struct{ Queries []string }
-	if err := b.generate(ctx, reader.Plan+question, &plan); err != nil {
+	if _, err := b.generate(ctx, reader.Plan+question, &plan); err != nil {
 		return nil, err
 	}
 	if plan.Queries == nil {
@@ -146,33 +196,37 @@ func (b *Bank) expand(ctx context.Context, question string, query []float32) ([]
 }
 
 type reading struct {
+	raw     string
+	Notes   json.RawMessage
 	Answer  string
 	Abstain *bool
 }
 
 func (b *Bank) read(ctx context.Context, prompt string) (reading, error) {
 	var out reading
-	if err := b.generate(ctx, prompt, &out); err != nil {
+	raw, err := b.generate(ctx, prompt, &out)
+	if err != nil {
 		return reading{}, err
 	}
 	if strings.TrimSpace(out.Answer) == "" {
 		return reading{}, errors.New("memo: invalid answer")
 	}
+	out.raw = raw
 	return out, nil
 }
 
-func (b *Bank) generate(ctx context.Context, prompt string, out any) error {
+func (b *Bank) generate(ctx context.Context, prompt string, out any) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
 	raw, err := b.cfg.Generator.GenerateText(ctx, prompt)
 	if err != nil {
-		return fmt.Errorf("memo: answer: %w", err)
+		return "", fmt.Errorf("memo: answer: %w", err)
 	}
 	if err := json.Unmarshal([]byte(raw), out); err != nil {
-		return fmt.Errorf("memo: decode response: %w", err)
+		return "", fmt.Errorf("memo: decode response: %w", err)
 	}
-	return ctx.Err()
+	return raw, ctx.Err()
 }
 
 func speakerConflict(hits []candidate, requested []string, answer string) bool {

@@ -10,8 +10,13 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
+	"github.com/kelindar/memo"
+	"github.com/kelindar/memo/internal/reader"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -48,6 +53,7 @@ type Report struct {
 
 type Options struct {
 	Full           bool
+	SinglePass     bool
 	Budget         float64
 	FillEmbeddings bool
 	Progress       io.Writer
@@ -114,7 +120,7 @@ func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 		if ds == "precision" {
 			rows, err = precision(ctx, r.embed, selected)
 		} else {
-			rows, err = measure(ctx, ds, selected, r, m)
+			rows, err = measure(ctx, ds, selected, r, m, opts.SinglePass)
 		}
 		report.Calls, report.USD = m.usage()
 		if err != nil {
@@ -157,7 +163,7 @@ func visitHistories(ctx context.Context, ds string, selected map[string]float64,
 	return err
 }
 
-func measure(ctx context.Context, ds string, selected map[string]float64, r retrieval, m *models) ([]Result, error) {
+func measure(ctx context.Context, ds string, selected map[string]float64, r retrieval, m *models, singlePass bool) ([]Result, error) {
 	judge, err := judgeTemplate(ds)
 	if err != nil {
 		return nil, err
@@ -165,6 +171,16 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 	var mu sync.Mutex
 	var rows []Result
 	err = visitHistories(ctx, ds, selected, func(ctx context.Context, h History) error {
+		if !singlePass && h.datedConversation() {
+			results, err := m.dated(ctx, ds, h, r.embed)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			rows = append(rows, results...)
+			mu.Unlock()
+			return nil
+		}
 		packets, err := r.packets(ctx, h)
 		if err != nil {
 			return err
@@ -181,4 +197,55 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 		return nil
 	})
 	return rows, err
+}
+
+func (h History) datedConversation() bool {
+	return len(h.Cases) > 0 && !slices.ContainsFunc(h.Cases, func(c Case) bool {
+		return c.Date == "" || c.Instructions != "" || c.Prefix != "" || len(c.Rubric) > 0
+	})
+}
+
+// Explicit question dates let the public reader resolve updates and retries.
+// Keep the original packet in the report for comparison with the single pass.
+func (m *models) dated(ctx context.Context, ds string, h History, embed memo.EmbedBatchFunc) ([]Result, error) {
+	var first string
+	generate := memo.GenerateFunc(func(ctx context.Context, prompt string) (string, error) {
+		if first == "" {
+			first = prompt
+		}
+		return m.generate(ctx, prompt)
+	})
+	bank, closeBank, err := openBank(ctx, embed, generate)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBank()
+	for i, ms := range h.Messages {
+		if err := bank.Record(ctx, strconv.Itoa(i), ms); err != nil {
+			return nil, err
+		}
+	}
+	var rows []Result
+	for _, c := range h.Cases {
+		at, err := time.Parse(time.DateOnly, c.Date)
+		if err != nil {
+			return nil, err
+		}
+		first = ""
+		answer, err := bank.AnswerAt(ctx, c.Question, at, 8192)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", c.ID, err)
+		}
+		suffix := strings.TrimPrefix(c.readerPrompt(""), reader.Read)
+		packet := strings.TrimSuffix(strings.TrimPrefix(first, reader.Read), suffix)
+		if packet == "" || len(packet) > 8192 || c.readerPrompt(packet) != first {
+			return nil, fmt.Errorf("%s: invalid first reading", c.ID)
+		}
+		score, err := m.grade(ctx, ds, c, answer)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, Result{ID: c.ID, Kind: c.Kind, Category: c.Category, Question: c.Question, Packet: packet, Answer: answer, Score: score})
+	}
+	return rows, nil
 }

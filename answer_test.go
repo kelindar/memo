@@ -49,6 +49,62 @@ func TestAnswerAt(t *testing.T) {
 	assert.Equal(t, 4, calls)
 }
 
+func TestDatedReview(t *testing.T) {
+	ctx := t.Context()
+	at := time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC)
+	const question = "Où habite Léa ?"
+	const suffix = "\nQuestion from user on 2026-02-02: " + question
+	const draft = `{"notes":["janvier: Lyon","février: Paris"],"answer":"Lyon","abstain":false}`
+	const uncertain = `{"notes":["Léa habite Paris"],"answer":"Inconnu","abstain":true}`
+	for _, tc := range []struct {
+		name, first, review, want string
+		limit                     int
+	}{
+		{"update", draft, `{"kind":"update","old":"Lyon","new":"Paris","correction":"Paris"}`, "Paris", len(draft)},
+		{"unsupported", draft, `{"kind":"update","old":"Lyon","new":"Madrid","correction":"Madrid"}`, "Lyon", 8192},
+		{"keep", draft, `{"kind":"keep"}`, "Lyon", 8192},
+		{"oversize", draft, "", "Lyon", len(draft) - 1},
+		{"retry", uncertain, `{"answer":"Paris"}`, "Paris", 8192},
+		{"keep retry", uncertain, `{"answer":""}`, "Lyon", 8192},
+		{"retry oversize", uncertain, "", "Lyon", len(uncertain)},
+		{"legacy", `{"answer":"Lyon"}`, "", "Lyon", 8192},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := recordConfig()
+			calls := 0
+			cfg.Generator = GenerateFunc(func(_ context.Context, p string) (string, error) {
+				calls++
+				assert.True(t, strings.HasSuffix(p, suffix))
+				switch {
+				case calls == 1:
+					assert.True(t, strings.HasPrefix(p, reader.Read))
+					return tc.first, nil
+				case strings.HasPrefix(p, reader.Reason):
+					return draft, nil
+				case tc.first == uncertain:
+					assert.Equal(t, reader.Confirm+"First: "+uncertain+"\nSecond: \"Lyon\""+suffix, p)
+				default:
+					assert.Equal(t, reader.Update+draft+suffix, p)
+				}
+				return tc.review, nil
+			})
+			b := testBank(t, cfg)
+			require.NoError(t, b.Record(ctx, "s", []Message{{ID: "1", Speaker: "Léa", Text: "Paris", At: at}}))
+			got, err := b.AnswerAt(ctx, question, at, tc.limit)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			wantCalls := 1
+			if tc.first == uncertain {
+				wantCalls++
+			}
+			if tc.review != "" {
+				wantCalls++
+			}
+			assert.Equal(t, wantCalls, calls)
+		})
+	}
+}
+
 func TestAnswerPlan(t *testing.T) {
 	ctx := t.Context()
 	b := testBank(t, recordConfig())

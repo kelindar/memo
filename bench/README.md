@@ -9,6 +9,7 @@ answers, evidence, per-case scores and usage.
 
 ```sh
 go run ./cmd/bench run --full
+go run ./cmd/bench run --full longmemeval --single-pass -o .locomo/bench/control.json
 go run ./cmd/bench run --full locomo support -o .locomo/bench/before.json
 go run ./cmd/bench run --full locomo support -o .locomo/bench/after.json
 go run ./cmd/bench compare .locomo/bench/before.json .locomo/bench/after.json
@@ -19,9 +20,29 @@ go run ./cmd/bench cache
 `beam` selects both scales. Use `beam1M` or `beam10M` for one.
 Comparisons require identical suites and IDs. [Cross-language retrieval](AUDIT.md#cross-language-retrieval) runs separately.
 
+## Dated conversations
+
+For conversations with explicit question dates and no custom instructions
+or rubric, the runner calls `Bank.AnswerAt`. LongMemEval-S supplies those
+dates. Each read is limited to 8 KiB, including any draft or prior notes.
+The report records the first evidence packet. Use `--single-pass` to replay
+the original one-read control with the same questions and judge.
+The other suites retain their existing protocols.
+
+| LongMemEval-S reader | Correct | Accuracy |
+|---|---:|---:|
+| Single pass | 442/500 | 88.40% |
+| `AnswerAt` at `dceb46b` | 444/500 | 88.80% |
+| `AnswerAt` with dated review | 453/500 | 90.60% |
+
+All three runs used identical first-pass evidence and the same judge.
+Dated review gained ten answers and lost one against the previous
+`AnswerAt`. These questions informed development. The comparison measures
+performance on this dataset, with no independent holdout.
+
 ## Caches and spending
 
-Keep `.locomo/responses.sqlite` (512-dimensional Qwen3 vectors, Luna answers and judgments) and `.locomo/bench/ranks.sqlite` (retrieved packets). The harness reuses the existing SQLite tables. Packet keys include the retrieval implementation, dependencies, messages, prefix and query. The Go migration invalidates old packets once. A cold retrieval run can take minutes, especially on BEAM. Cached vectors survive this rebuild.
+Keep `.locomo/responses.sqlite` (512-dimensional Qwen3 vectors, Luna answers and judgments) and `.locomo/bench/ranks.sqlite` (retrieved packets). Packet keys include the retrieval implementation, dependencies, messages, prefix and query. A cold retrieval run can take minutes, especially on BEAM. Dated runs rebuild the bank to exercise the library's retry logic. Both paths reuse cached vectors and model responses.
 
 * Default spend is zero. `run --budget 0.05` permits missing reader and judge requests to OpenAI Luna Flex using `OPENAI`.
 * Only add `--fill-embeddings` with a positive budget to buy missing Qwen3 Embedding 8B vectors through `OPENROUTER`. Both keys can come from the environment or local `.env`.
@@ -61,3 +82,9 @@ FP32 with instructions after the evidence gained eight answers and lost six agai
 ## Adding a suite
 
 Add a loader in `internal/bench` that visits one history at a time, with stable case IDs. Register its name, expected size and sampling rule. Reuse the shared packet reader and implement its grading rule. Keep reference answers out of retrieval and reader prompts. Include a small offline test for the adapter.
+
+## Historical experiments
+
+The [research log](https://github.com/kelindar/memo/blob/dceb46b1afff62ac5907dd414386a088b8f9ec13d818ce2662ab00049c41ca47/BENCHMARKS.md)
+and [retired development protocols](https://github.com/kelindar/memo/blob/dceb46b1afff62ac5907dd414386a088b8f9ec13d818ce2662ab00049c41ca47/bench/DEV.md)
+are preserved in Git. The [audit](AUDIT.md) documents the performance measurements and judge calibration.

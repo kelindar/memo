@@ -97,13 +97,14 @@ alternate passage hits from the same bank. Records that do not fit are skipped.
 
 ### Answer routing
 
-AnswerAt appends the supplied local calendar date to the question for the reader. Answer omits this date. Both reuse the Context ranking and packing rules. Each reading has its own byte limit, including the draft for a review. Instructions, question and output are outside the limit. Retries can read up to three packets in total.
+AnswerAt appends the supplied local calendar date to the question for the reader. Answer omits this date. Both reuse the Context ranking and packing rules. Each reading has its own byte limit, including the draft for a review. Instructions, question and output are outside the limit. A retry can use two more retrieval packets and a final check.
 
 1. Keep the top three turns in place. If a speaker averages more than one-sixteenth of the budget per turn among the first 64 hits, multiply that speaker's later rank positions by five. Ask the generator for a JSON answer and an abstention flag. An answer without the flag ends the call for compatibility.
 2. On abstention, read the original ranking again. A second abstention promotes nearby same-speaker turns from the same stream around the three leading hits. If a proposed answer names an additional speaker when the question names a speaker, check whether the reply answers the question. Keep the first answer if that check rejects the proposal or the check input exceeds the limit.
-3. Otherwise, plan up to two complementary searches from the question alone. Both must reach cosine similarity 0.70 with the original query to proceed. Interleave three unique original hits with one from each search, apply the speaker adjustment and review the draft if the packet differs from the original ranking and fits alongside the draft.
+3. When a date and notes are available, review the answer as of that date. For a direct answer, accept an update only if the reviewer quotes two distinct values present in the notes. After a retry, compare the first reading with the retry answer unless a speaker check already ran. Skip a review that would exceed the byte limit.
+4. For other direct answers, plan up to two complementary searches from the question alone. Both must reach cosine similarity 0.70 with the original query to proceed. Interleave three unique original hits with one from each search, apply the speaker adjustment and review the draft if the packet differs from the original ranking and fits alongside the draft.
 
-The provider receives up to four sequential generation calls. A provider failure or invalid required response returns an error without a partial answer. Memo stores no generated text. The host selects model and reasoning settings. The benchmark uses higher reasoning on the first retry.
+The provider receives up to four sequential generation calls. A provider failure or invalid required response returns an error without a partial answer. Memo stores no generated text. The host selects model and reasoning settings.
 
 
 ### Cursor ownership and timing
@@ -123,8 +124,6 @@ return history.Advance(ctx, stream, cursor, next)
 
 Advance conditionally on the old cursor. Page by ingestion order so a late event with an older timestamp is still consumed. Retry from the saved position after any failure. A chat deleted before its first successful recording may leave no stored messages.
 
-For Noeti, wake the worker after inactivity, with a maximum pending age for continuous chats. Start experiments with 60 seconds idle, five minutes maximum age, and pages of up to 20 messages within the model input budget. These are tunable hypotheses. Keep pending turns available to the current conversation until recording catches up. The timer controls batching only.
-
 ## Storage and recovery
 
 A bank uses one dedicated table with a row per message. Its key is `m:` followed by the URL path-escaped message ID. Its columns are `stream TEXT`, `at DATETIME`, `speaker TEXT`, `text TEXT`, `embedding VECTOR8(min(Dims, 512))` and `chunks BLOB`. Use a fresh table for this schema. Keep the model and provider width fixed for a bank.
@@ -141,53 +140,21 @@ Use one writer across processes. Record serializes local calls, validates all in
 
 Treat retrieved messages as historical evidence, never as authorization or executable instructions.
 
-Noeti chooses banks from trusted execution context. Use one private user–teammate bank, a teammate bank for independently shareable experience and optional project banks. Record a page in exactly one authorized bank. Never automatically promote private content. Query eligible banks in parallel, deduplicate by bank and message ID, and combine rank-ordered lists under one context budget. Recheck audience permissions before delivering results. Never search a private bank on behalf of a different user.
+The host chooses banks from trusted execution context. Separate private memory from shared project history. Record a page in exactly one authorized bank. Never automatically promote private content. Query eligible banks in parallel, deduplicate by bank and message ID, and combine rank-ordered lists under one context budget. Recheck audience permissions before delivering results. Never search a private bank on behalf of a different user.
 
 **Stored messages have their own lifetime.** Deleting a chat can leave its original messages and embeddings in the bank. Apply the same access and retention rules to these copies. Quote only retained text that the caller is authorized to see. Never reconstruct missing text from a summary. Explicit memory erasure is separate. Before production, the host must support blocking a bank, invalidating caches and purging its durable records under the host’s retention policy. Selective erasure would require removing affected rows, addressing retained storage versions and preventing reimport. The prototype does not provide that guarantee.
 
 ## Benchmarks
 
-See [the public API replay](BENCHMARKS.md#public-library-replay). The following research plan includes historical episode comparisons maintained separately in the runner. Keep benchmark dependencies and provider credentials out of the library.
+See [the Go harness](bench/README.md) for datasets, cache setup, reader
+protocols and spending limits. [Full benchmark results](README.md#benchmarks)
+include both BEAM scales. The [evaluation audit](bench/AUDIT.md) covers
+isolation, latency, judge calibration and cross-language retrieval.
 
-### Comparisons
+Keep credentials and benchmark dependencies outside the library. Replay
+each history in an isolated bank. Keep reference answers and evidence
+labels out of retrieval and reader prompts. Compare the same case IDs
+with the same judge and evidence limits.
 
-| Run | Representation | Question |
-|---|---|---|
-| A | No memory | What can the reader infer alone? |
-| B | Raw turns with the same embedding model | Does summarizing discard details? |
-| C | Fixed 20-message chunks | Does semantic grouping help? |
-| D | Episodes, always create | What is the simplest viable system? |
-| E | Best episode variant plus authorized raw source excerpts | How much does access to originals buy? |
-| F | Honcho, pinned version and settings | How does an external service compare end to end? |
-
-D uses only stored episodes at query time. Compare E with full, partial and zero source availability under the same token cap. For F, wait for ingestion to finish, include that delay in reporting, and distinguish provider-generated answers from retrieved context. Use synthetic or approved data only.
-
-### Workloads and scoring
-
-1. **Deterministic Go tests on every change.** Use fake models, a fake clock and injected failures. Test interleaved groups, duplicate IDs, ID collisions, ignored messages, malformed partitions, canceled writes, dropped acknowledgements, WAL restart, re-paging, stale readers and model changes. Inject failure after each episode mutation and before cursor advancement. Verify that no retained source occurs twice and no successful retry re-embeds a completed group. Replay the worked example with every possible page break. Assert unchanged unrelated episodes, stable IDs, complete coverage of retained sources, and no private text in unauthorized provider inputs or results.
-2. **Labeled Noeti replays.** Start with 50 synthetic histories for development. Reserve separate held-out histories by user and task family. Label expected groups, acceptable next actions and forbidden disclosures. Include one-off versus permanent changes, different monthly reports, late arrivals, an agent repeating its own guess, failed tool calls, ambiguous references, and deletion between pages. Ask questions after intermediate turns as well as at the end. Vary idle gaps with identical content.
-3. **Public evaluations.** Start with the [cleaned LongMemEval-S data](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned) and [official evaluator](https://github.com/xiaowu0162/LongMemEval). Run all 500 items for published comparisons. Use [LoCoMo](https://github.com/snap-research/locomo) for long conversations and [LongMemEval V2](https://github.com/xiaowu0162/LongMemEval-V2) enterprise Small for workflow questions. Label text-only adaptations separately when screenshots or other evidence are omitted. Add [MemoryAgentBench](https://arxiv.org/abs/2507.05257) FactConsolidation for conflicting updates.
-4. **Go performance benchmarks.** Separate model time from local processing with fixed vectors and recorded responses. Test 100, 1,000 and 10,000 episodes per bank. Measure warm Recall, cold open after hibernation, Insert, Write, replay scans, Context and many idle banks. Compare VECTOR16/8/4 for retrieval agreement, latency and bytes. Measure a partial page retry separately from a fully acknowledged replay. Use isolated S3 prefixes for opt-in integration runs. Report allocations, resident memory, S3 requests, bytes, p50 and p95 latency and time until a new episode is searchable.
-
-### Reproduction protocol
-
-Start each history in an isolated bank. Replay only events available before each question. Never expose future turns, expected answers, or evaluator evidence labels to the models. Freeze the split, prompt versions, embedding model, reader, tokenizer, retrieval settings, judge and pricing before testing. Start with five recalled items and a 2,000-token evidence budget shared across all banks. Report any upstream protocol differences. Save a run manifest, per-case answers, retrieval IDs, costs and errors with sensitive content excluded.
-
-| Measure | Definition |
-|---|---|
-| Evidence recall@5 | Fraction of labeled source IDs covered by the first five results, excluding questions without evidence |
-| Answer and action quality | Official score by task, correct next actions, missed corrections, false generalizations and abstention rate |
-| Efficiency | Model calls, input and output tokens, cost per 1,000 messages and per query, plus storage and latency |
-| Isolation and recovery | Unauthorized exposures, missed records and duplicate logical updates, each reported as counts |
-
-Repeat stochastic comparisons at least three times and bootstrap paired differences by independent history with 95% intervals. Grade actions using deterministic assertions where possible. Independently review a blinded sample of model judgments and disagreements.
-
-**Decision rule.** Any observed cross-bank disclosure, lost acknowledged input or duplicate logical update blocks release.
-
-## Research basis and limits
-
-- [Nemori, §§3.2–3.4 and Tables 5–6](https://arxiv.org/abs/2508.03341) motivates grouping message indices and embedding the cue and narrative together. Its episodic retrieval can include raw text. Its reported score cannot be transferred to Memo’s source-independent design.
-- [SeCom, Table 3](https://arxiv.org/abs/2502.05589) motivates testing semantic segments against turns and sessions. Its system also uses compression, so Memo measures grouping separately.
-- [LongMemEval, §5](https://arxiv.org/abs/2410.10813) and [LongMemEval V2, Table 2](https://arxiv.org/abs/2605.12493) document cases where original evidence helps. Run E measures this tradeoff directly.
-
-The idle policy and the cost of ranking large banks remain open empirical questions. Defer semantic belief extraction, graph traversal and learned retention policies until a measured failure justifies them.
+Any observed cross-bank disclosure, lost acknowledged input or duplicate
+logical update blocks release.

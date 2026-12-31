@@ -27,7 +27,7 @@ func main() {
 }
 
 func command() *cobra.Command {
-	var full, fill bool
+	var full, fill, singlePass bool
 	var budget float64
 	var output string
 	root := &cobra.Command{Use: "bench", Short: "Run Memo's fixed regression samples offline", SilenceUsage: true, Args: cobra.NoArgs}
@@ -49,7 +49,7 @@ func command() *cobra.Command {
 			}
 		}
 		if full && budget > 0 {
-			smoke, err := bench.Run(cmd.Context(), ds, bench.Options{Progress: cmd.ErrOrStderr()})
+			smoke, err := bench.Run(cmd.Context(), ds, bench.Options{SinglePass: singlePass, Progress: cmd.ErrOrStderr()})
 			if err != nil {
 				return fmt.Errorf("offline smoke gate: %w", err)
 			}
@@ -61,7 +61,7 @@ func command() *cobra.Command {
 				return fmt.Errorf("no sample improvement, skipping paid full run")
 			}
 		}
-		r, err := bench.Run(cmd.Context(), ds, bench.Options{Full: full, Budget: budget, FillEmbeddings: fill, Progress: cmd.ErrOrStderr()})
+		r, err := bench.Run(cmd.Context(), ds, bench.Options{Full: full, SinglePass: singlePass, Budget: budget, FillEmbeddings: fill, Progress: cmd.ErrOrStderr()})
 		fmt.Printf("%d API calls   $%.6f accounted\n", r.Calls, r.USD)
 		if err != nil {
 			return err
@@ -74,6 +74,7 @@ func command() *cobra.Command {
 		return err
 	}}
 	run.Flags().BoolVar(&full, "full", false, "score every case in the selected suites")
+	run.Flags().BoolVar(&singlePass, "single-pass", false, "use the original one-read control for dated questions")
 	run.Flags().BoolVar(&fill, "fill-embeddings", false, "allow missing Qwen vectors to use the same budget")
 	run.Flags().Float64Var(&budget, "budget", 0, "USD cap for this invocation (below 0.10, zero is offline)")
 	run.Flags().StringVarP(&output, "out", "o", "", "JSON report path")
