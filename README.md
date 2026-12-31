@@ -8,19 +8,15 @@
 ## Conversation memory for Go
 
 `memo` stores conversations and reference material in a single [S3-backed table](https://github.com/kelindar/table).
-It keeps every message verbatim. Give it an embedder to record and search
-conversations, or add a generator to answer questions about them.
+An embedder is all you need to record and search messages. Add a generator
+to answer questions about them.
 
 ## Features
 
-- **[Embedding-only writes](#quick-start)** group related sentences within each
-  message. Recording needs no language model for summaries or fact extraction.
-- **[Hybrid search](#retrieval)** combines message vectors, sentence groups
-  and keyword matches. Each result includes the original message and its ID.
-- **[Bounded context](#retrieval)** fits evidence into a byte or token budget,
-  including speaker names and dates.
-- **[Optional answers](#answering-questions)** can revisit nearby turns or
-  search for missing evidence when the first reading needs a second look.
+- **[Embedding-only writes](#quick-start)** preserve each message verbatim and embed related sentences together.
+- **[Hybrid search](#retrieval)** combines vector similarity and keyword matches.
+- **[Context limits](#retrieval)** let you set a byte or token budget for evidence.
+- **[Question answering](#answering-questions)** can revisit nearby messages or search for missing details.
 
 <p align="center">
   <picture>
@@ -37,16 +33,8 @@ conversations, or add a generator to answer questions about them.
   </a>
 </p>
 
-Green marks the highest score across the three budgets. The last three
-benchmarks use their own limits, so each shows one centered score.
-Memo defaults to 8 KiB per read. Token estimates assume four bytes per
-token and vary by language and tokenizer.
-
-Full evaluations used 512-dimensional Qwen3 embeddings and OpenAI Luna
-for reading and judging where applicable. See [results and methodology](bench/README.md#full-results)
-or run the [six memory benchmarks](bench/README.md) with
-`go run ./cmd/bench run --full`. [XQuAD](bench/AUDIT.md#cross-language-retrieval)
-measures retrieval across twelve directions between four languages.
+Tested with Qwen3 embeddings (512 dimensions) and OpenAI Luna.
+[Full results and methodology](bench/README.md#full-results)
 
 ## Quick Start
 
@@ -102,12 +90,11 @@ for hit, err := range bank.Recall(ctx, question) {
 }
 ```
 
-If you already maintain a catalog of names and aliases, `bank.Lookup(ctx,
-question, names)` searches the full ranking for explicit mentions.
+`bank.Lookup(ctx, question, names)` searches for explicit mentions of names and aliases.
 Pass a `map[string][]string` keyed by message ID.
 
-For your own reader, `Context` packs evidence from the full ranking.
-It can excerpt long messages to make room for other turns.
+`Context` selects evidence for your own reader, shortening long messages
+to fit the budget.
 
 ```go
 evidence, err := bank.Context(ctx, question, 8<<10)
@@ -117,8 +104,7 @@ if err != nil {
 fmt.Println(evidence)
 ```
 
-All three methods embed the question once and search locally. Ranking
-scans the bank, so processing time grows with the number of messages.
+Each method embeds the question once and scans the bank locally.
 
 ### Mixed evidence
 
@@ -183,10 +169,9 @@ See [storage and recovery](SPEC.md#storage-and-recovery).
 
 ## Performance
 
-`Record` ingested **10,412 messages/s** across 19 session writes in a
-[warm local run](bench/AUDIT.md#performance-and-isolation) with 419 LoCoMo messages.
-The test used Table over mock S3 on Windows with preloaded 512-dimensional
-Qwen3 embeddings. Timings exclude model calls and remote storage latency.
+`Record` ingested **10,412 messages/s** in a [warm local test](bench/AUDIT.md#performance-and-isolation)
+with 419 messages, preloaded embeddings and mock S3. Timings exclude model
+calls and remote storage latency.
 
 | Operation | Samples | Median | P95 |
 |---|---:|---:|---:|
