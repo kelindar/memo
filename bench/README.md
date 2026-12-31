@@ -1,5 +1,42 @@
 # Memo benchmarks
 
+## Full results
+
+| Benchmark | Cases | Metric | 8 KiB | 16 KiB | 32 KiB |
+|---|---:|---|---:|---:|---:|
+| LoCoMo overall | 1,986 | Accuracy | 80.26% | 81.17% | 81.72% |
+| LoCoMo standard | 1,540 | Accuracy | 77.60% | 78.77% | 79.48% |
+| LongMemEval-S | 500 | Accuracy | 90.60% | 90.40% | 89.00% |
+| REALTALK | 728 | Mean judge score | 66.82% | 68.66% | 69.17% |
+| BEAM 1M | 700 | Mean rubric score | 56.53% | 59.31% | 60.93% |
+| BEAM 10M | 200 | Mean rubric score | 43.74% | 47.86% | 49.47% |
+
+LoCoMo standard excludes adversarial questions. Each budget applies per read.
+LongMemEval-S supplies a question date and uses `AnswerAt`. The other rows use
+the same reader and judge at every limit.
+
+| Benchmark | Cases | Method | Score |
+|---|---:|---|---:|
+| [SupportBench](#supportbench) | 114 | Single query, 8,000 tokens | 84.21% |
+| PrecisionMemBench | 89 | Plain Recall | 76.40% |
+| [XQuAD](AUDIT.md#cross-language-retrieval) | 14,280 | Cross-language Recall@10 | 90.36% |
+
+## REALTALK
+
+[Lee et al.](https://arxiv.org/abs/2502.13270) provide real conversations and
+a memory probing task. Memo uses the ten top-level chat files, each in its
+own bank, with one stream per session. It indexes cleaned messages with the
+supplied speaker, timestamp and optional image caption. No raw images,
+reference answers or evidence IDs are sent to retrieval or the reader.
+
+The shared reader answers all 728 probes. The judge uses the
+[upstream scoring prompt](https://github.com/danny911kr/REALTALK/blob/48b3ab884a34baf659243d3188df478dd401a70a/eval_memory/qa_tool.py).
+The reported score is the question-weighted mean of continuous grades
+from 0 to 1, expressed as a percentage. Memo uses Luna for both calls.
+
+The REALTALK adapter and configurable limits were used for these runs.
+The commands below cover the original five suites at their default limits.
+
 ## Full evaluations
 
 Run from the repository root with Go, Git and the [local inputs](#inputs).

@@ -29,6 +29,25 @@ conversations, or add a generator to answer questions about them.
   </picture>
 </p>
 
+## Benchmarks
+
+<p align="center">
+  <a href="bench/README.md#full-results">
+    <img src=".github/benchmarks.svg" width="900" alt="Full benchmark scores at 8, 16 and 32 KiB per read. Open the table for the results in text.">
+  </a>
+</p>
+
+Green marks the highest score across the three budgets. The last three
+benchmarks use their own limits, so each shows one centered score.
+Memo defaults to 8 KiB per read. Token estimates assume four bytes per
+token and vary by language and tokenizer.
+
+Full evaluations used 512-dimensional Qwen3 embeddings and OpenAI Luna
+for reading and judging where applicable. See [results and methodology](bench/README.md#full-results)
+or run the [default suite](bench/README.md) with
+`go run ./cmd/bench run --full`. [XQuAD](bench/AUDIT.md#cross-language-retrieval)
+measures retrieval across twelve directions between four languages.
+
 ## Quick Start
 
 Requires Go 1.27 or later.
@@ -161,29 +180,6 @@ Use the same model throughout a bank. To change models or upgrade an older
 schema, reindex the original messages into a fresh bank. Memo uses
 `EmbedBatch` when available and accepts `memo.EmbedBatchFunc` for callbacks.
 See [storage and recovery](SPEC.md#storage-and-recovery).
-
-## Benchmarks
-
-| Benchmark | Cases | Metric | Score |
-|---|---:|---|---:|
-| [SupportBench · single query](bench/README.md#supportbench) | 114 | Accuracy | 84.21% |
-| PrecisionMemBench · plain Recall | 89 | Pass rate | 76.40% |
-| LoCoMo · overall | 1,986 | Accuracy | 80.26% |
-| LoCoMo · standard | 1,540 | Accuracy | 77.60% |
-| [LongMemEval-S · AnswerAt](bench/README.md#dated-conversations) | 500 | Accuracy | 90.60% |
-| BEAM · 1M | 700 | Mean rubric score | 56.53% |
-| BEAM · 10M | 200 | Mean rubric score | 43.74% |
-| [XQuAD · cross-language](bench/AUDIT.md#cross-language-retrieval) | 14,280 | Recall@10 | 90.36% |
-
-Full runs used 512-dimensional Qwen3 embeddings and OpenAI Luna
-for reading and judging where applicable. SupportBench used one bank per
-account and an 8,000-token evidence limit. LoCoMo, LongMemEval-S and BEAM
-used 8 KiB per read. LongMemEval-S supplies a question date, so `AnswerAt`
-can review the answer or retry. LoCoMo standard excludes adversarial questions.
-
-Run the [five memory benchmarks](bench/README.md) with
-`go run ./cmd/bench run --full`. XQuAD measures retrieval across all
-twelve directions between English, Chinese, Arabic and Russian.
 
 ## Performance
 

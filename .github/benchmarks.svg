@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="832" viewBox="0 0 1000 832" role="img" aria-labelledby="title description">
+  <title id="title">Memo benchmark results by evidence limit</title>
+  <desc id="description">Full runs at 8, 16 and 32 KiB per read. Green marks the best score in each row. The final three scores each span all columns.</desc>
+  <style>
+    text { fill:#1b2527; font: 600 26px 'Segoe UI',Arial,sans-serif; font-variant-numeric:tabular-nums }
+    .title { font: bold 27px Georgia,'Times New Roman',serif }
+    .sub { fill:#586361; font: 19px 'Segoe UI',Arial,sans-serif }
+    .name { font: bold 24px Georgia,'Times New Roman',serif }
+    .best { fill:#067452; font-weight:700 }
+    .rule { stroke:#cbd1cc; fill:none }
+    .paper { fill:#fffefa }
+    @media (prefers-color-scheme:dark) {
+      text { fill:#f0f3f5 } .paper { fill:#161b22 } .rule { stroke:#414a54 }
+      .sub { fill:#b3bdc8 } .best { fill:#65ddb2 }
+    }
+  </style>
+  <rect class="paper" width="1000" height="832" rx="18"/>
+  <g transform="translate(0 -32)">
+  <path class="rule" d="M30 120H970 M30 202H970 M30 284H970 M30 366H970 M30 448H970 M30 530H970 M30 612H970 M30 694H970 M30 776H970"/>
+  <text class="title" x="45" y="72">Benchmark</text>
+  <text class="sub" x="45" y="100">Metric · cases</text>
+  <g text-anchor="middle">
+    <text class="title" x="445" y="72">8 KiB</text>
+    <text class="sub" x="445" y="100">≈ 2,000 tokens</text>
+    <text class="title" x="655" y="72">16 KiB</text>
+    <text class="sub" x="655" y="100">≈ 4,000 tokens</text>
+    <text class="title" x="865" y="72">32 KiB</text>
+    <text class="sub" x="865" y="100">≈ 8,000 tokens</text>
+  </g>
+  <g transform="translate(0 161)">
+    <text class="name" x="45" y="-4">LoCoMo</text>
+    <text class="sub" x="45" y="22">Overall accuracy · 1,986</text>
+    <g text-anchor="middle">
+      <text x="445" y="9">80.26%</text>
+      <text x="655" y="9">81.17%</text>
+      <text class="best" x="865" y="9">81.72%</text>
+    </g>
+  </g>
+  <g transform="translate(0 243)">
+    <text class="name" x="45" y="-4">LoCoMo</text>
+    <text class="sub" x="45" y="22">Standard accuracy · 1,540</text>
+    <g text-anchor="middle">
+      <text x="445" y="9">77.60%</text>
+      <text x="655" y="9">78.77%</text>
+      <text class="best" x="865" y="9">79.48%</text>
+    </g>
+  </g>
+  <g transform="translate(0 325)">
+    <text class="name" x="45" y="-4">LongMemEval-S</text>
+    <text class="sub" x="45" y="22">Accuracy · 500</text>
+    <g text-anchor="middle">
+      <text class="best" x="445" y="9">90.60%</text>
+      <text x="655" y="9">90.40%</text>
+      <text x="865" y="9">89.00%</text>
+    </g>
+  </g>
+  <g transform="translate(0 407)">
+    <text class="name" x="45" y="-4">REALTALK</text>
+    <text class="sub" x="45" y="22">Mean judge score · 728</text>
+    <g text-anchor="middle">
+      <text x="445" y="9">66.82%</text>
+      <text x="655" y="9">68.66%</text>
+      <text class="best" x="865" y="9">69.17%</text>
+    </g>
+  </g>
+  <g transform="translate(0 489)">
+    <text class="name" x="45" y="-4">BEAM 1M</text>
+    <text class="sub" x="45" y="22">Mean rubric score · 700</text>
+    <g text-anchor="middle">
+      <text x="445" y="9">56.53%</text>
+      <text x="655" y="9">59.31%</text>
+      <text class="best" x="865" y="9">60.93%</text>
+    </g>
+  </g>
+  <g transform="translate(0 571)">
+    <text class="name" x="45" y="-4">BEAM 10M</text>
+    <text class="sub" x="45" y="22">Mean rubric score · 200</text>
+    <g text-anchor="middle">
+      <text x="445" y="9">43.74%</text>
+      <text x="655" y="9">47.86%</text>
+      <text class="best" x="865" y="9">49.47%</text>
+    </g>
+  </g>
+  <g transform="translate(0 653)">
+    <text class="name" x="45" y="-4">SupportBench</text>
+    <text class="sub" x="45" y="22">Accuracy · 114</text>
+    <text x="655" y="-3" text-anchor="middle">84.21%</text>
+    <text class="sub" x="655" y="23" text-anchor="middle">Single query · 8,000 tokens</text>
+  </g>
+  <g transform="translate(0 735)">
+    <text class="name" x="45" y="-4">PrecisionMemBench</text>
+    <text class="sub" x="45" y="22">Pass rate · 89</text>
+    <text x="655" y="-3" text-anchor="middle">76.40%</text>
+    <text class="sub" x="655" y="23" text-anchor="middle">Plain Recall</text>
+  </g>
+  <g transform="translate(0 817)">
+    <text class="name" x="45" y="-4">XQuAD</text>
+    <text class="sub" x="45" y="22">Recall@10 · 14,280</text>
+    <text x="655" y="-3" text-anchor="middle">90.36%</text>
+    <text class="sub" x="655" y="23" text-anchor="middle">Cross-language retrieval</text>
+  </g>
+  </g>
+</svg>
