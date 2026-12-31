@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	charm.land/lipgloss/v2 v2.1.2
-	github.com/kelindar/floats v0.3.3
+	github.com/kelindar/floats v0.4.0
 	github.com/kelindar/s3 v0.4.4
 	github.com/kelindar/table v0.6.2
 	github.com/spf13/cobra v1.10.2

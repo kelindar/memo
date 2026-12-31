@@ -3,6 +3,7 @@ package memo
 import (
 	"context"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,62 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func BenchmarkChunk(b *testing.B) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	raw := make([][]float32, 4)
+	for i := range raw {
+		raw[i] = make([]float32, messageDims)
+		for j := range raw[i] {
+			raw[i][j] = rng.Float32() - 0.5
+		}
+	}
+	b.Run("cosine", func(b *testing.B) {
+		for b.Loop() {
+			cosine(raw[0], raw[1])
+		}
+	})
+	b.Run("normalize", func(b *testing.B) {
+		v := make([]float32, messageDims)
+		for b.Loop() {
+			copy(v, raw[0])
+			normalize(v)
+		}
+	})
+	b.Run("build", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := buildMemory(raw); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func TestEmbeddingMath(t *testing.T) {
+	for _, n := range []int{3, 511, 512} {
+		v := make([]float32, n)
+		w := make([]float32, n)
+		w[0] = 1
+		assert.Zero(t, cosine(v, w))
+		assert.False(t, normalize(v))
+
+		v[0], v[n-1] = 3, 4
+		assert.InDelta(t, 0.6, cosine(v, w), 1e-6)
+		require.True(t, normalize(v))
+		assert.InDelta(t, 0.6, v[0], 1e-6)
+		assert.InDelta(t, 0.8, v[n-1], 1e-6)
+
+		// Round the reciprocal to float32 before multiplying, as in stored vectors.
+		v[0], v[n-1] = 3, 1
+		require.True(t, normalize(v))
+		assert.Equal(t, 3*float32(1/math.Sqrt(10)), v[0])
+
+		for _, invalid := range []float64{math.Inf(1), math.NaN()} {
+			v[0], v[n-1] = 1, float32(invalid)
+			assert.False(t, normalize(v))
+		}
+	}
+}
 
 func TestChunkMemory(t *testing.T) {
 	t.Run("padded Q4", func(t *testing.T) {

@@ -16,34 +16,24 @@ const (
 )
 
 func cosine(a, b []float32) float64 {
-	var dot, x, y float64
-	for i, v := range a {
-		u, w := float64(v), float64(b[i])
-		dot += u * w
-		x += u * u
-		y += w * w
-	}
-	if x == 0 || y == 0 {
+	score := float64(floats.FP32(a).Cosine(b))
+	if math.IsNaN(score) { // Zero-norm inputs are unrelated.
 		return 0
 	}
-	return dot / math.Sqrt(x*y)
+	return score
 }
 
 func normalize(v []float32) bool {
+	// Round the reciprocal before scaling to preserve existing Q4 boundaries.
 	var norm float64
 	for _, x := range v {
 		norm += float64(x) * float64(x)
 	}
-	if norm == 0 || math.IsInf(norm, 0) || math.IsNaN(norm) {
+	scale := float32(1 / math.Sqrt(norm))
+	if !(scale > 0 && scale <= math.MaxFloat32) {
 		return false
 	}
-	scale := 1 / math.Sqrt(norm)
-	if scale > math.MaxFloat32 {
-		return false
-	}
-	for i, x := range v {
-		v[i] = x * float32(scale)
-	}
+	floats.FP32(v).Scale(scale)
 	return true
 }
 
@@ -115,9 +105,7 @@ func buildMemory(raw [][]float32) (memory, error) {
 	for i, end := range ends {
 		clear(sum)
 		for _, v := range vectors[start:end] {
-			for j, x := range v {
-				sum[j] += x
-			}
+			floats.FP32(v).Axpy(sum[:width], 1)
 		}
 		block := m.chunks[i*stride : (i+1)*stride]
 		block[0] = byte(end - start)
@@ -125,9 +113,7 @@ func buildMemory(raw [][]float32) (memory, error) {
 		if !quantize(sum[:width]) {
 			return memory{}, errors.New("memo: degenerate chunk embedding")
 		}
-		for j, x := range sum[:width] {
-			m.vector[j] += x
-		}
+		floats.FP32(sum[:width]).Axpy(m.vector, 1)
 		start = end
 	}
 	if !normalize(m.vector) {
