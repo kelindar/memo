@@ -4,7 +4,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/kelindar/memo"
 	"github.com/kelindar/memo/internal/reader"
 	"github.com/stretchr/testify/require"
 )
@@ -18,7 +17,7 @@ func TestDatedConversation(t *testing.T) {
 		_, err := m.db.Exec("INSERT INTO responses VALUES(?,?)", responseKey(prompt), []byte(reply))
 		require.NoError(t, err)
 	}
-	row, err := m.answer(t.Context(), "longmemeval", c, memo.Reading{Text: packet}, "")
+	row, err := m.answer(t.Context(), "longmemeval", c, reader.Evidence{Text: packet}, "")
 	require.NoError(t, err)
 	require.Equal(t, Result{ID: c.ID, Question: c.Question, Answer: "Paris", Score: 1, Packet: packet}, row)
 }

@@ -6,42 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
-
-	"github.com/kelindar/memo/internal/reader"
 )
 
-// Answer uses up to maxBytes of evidence. Zero defaults to 8 KiB.
-func (b *Bank) Answer(ctx context.Context, question string, maxBytes int) (string, error) {
-	return b.AnswerAt(ctx, question, time.Time{}, maxBytes)
-}
-
-// AnswerAt uses the local calendar date at the supplied location. A zero
-// date omits the reference. Only one generation sees the evidence. An
-// optional question classification and a draft check may add two calls.
-func (b *Bank) AnswerAt(ctx context.Context, question string, at time.Time, maxBytes int) (string, error) {
-	if b.cfg.Generator == nil {
+// Answer reads one evidence packet. Optional question classification and
+// draft verification can add two generator calls without the packet.
+func (b *Bank) Answer(ctx context.Context, question string, opts ...Option) (string, error) {
+	if b.defaults.Generate == nil {
 		return "", errors.New("memo: Answer requires a generator")
 	}
-	if maxBytes < 0 {
-		return "", errors.New("memo: negative context limit")
-	}
-	if maxBytes == 0 {
-		maxBytes = 8192
-	}
-	r, err := b.Prepare(ctx, question, maxBytes, nil)
+	q, err := b.prepare(ctx, question, opts)
 	if err != nil {
 		return "", err
-	}
-	q := reader.Input{Question: question, Evidence: reader.Evidence(r)}
-	if !at.IsZero() {
-		q.Date = at.Format(time.DateOnly)
 	}
 	answer, _, err := q.Answer(ctx, func(ctx context.Context, prompt string, target any) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		raw, err := b.cfg.Generator.GenerateText(ctx, prompt)
+		raw, err := b.defaults.Generate(ctx, prompt)
 		if err != nil {
 			return err
 		}

@@ -21,7 +21,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func auditVectors(t *testing.T) (Config, map[string][]float32, func(string), func([]Message)) {
+func auditVectors(t *testing.T) (testConfig, map[string][]float32, func(string), func([]Message)) {
 	db, err := sql.Open("sqlite", "file:.locomo/responses.sqlite?mode=ro")
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
@@ -37,7 +37,7 @@ func auditVectors(t *testing.T) (Config, map[string][]float32, func(string), fun
 		require.NoError(t, binary.Read(bytes.NewReader(blob), binary.LittleEndian, v))
 		cache[s] = v
 	}
-	cfg := Config{Dims: 512, Embedder: EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
+	cfg := testConfig{Dims: 512, Embedder: EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
 		out := make([][]float32, len(texts))
 		for i, s := range texts {
 			out[i] = cache[s]
@@ -145,14 +145,14 @@ func TestAudit(t *testing.T) {
 		}
 		reads = append(reads, time.Since(start))
 		start = time.Now()
-		_, err = b.Context(ctx, q, 8192)
+		_, err = b.Context(ctx, q)
 		pack = append(pack, time.Since(start))
 		require.NoError(t, err)
 	}
 	stats("Recall", reads)
 	stats("Context", pack)
 	// Identical keys and vectors on two tables. The text differs by tenant.
-	other, err := Open(ctx, b.store, "other", cfg)
+	other, err := Open(ctx, "other", cfg.Embedder, WithDimensions(cfg.Dims), WithStore(b.store))
 	require.NoError(t, err)
 	var lag [2][]time.Duration
 	filtered := 0
@@ -174,7 +174,7 @@ func TestAudit(t *testing.T) {
 					require.True(t, strings.HasPrefix(h.message.Text, fmt.Sprintf("tenant%d ", j)))
 				}
 			}
-			text, err := bank.Context(ctx, q, 8192)
+			text, err := bank.Context(ctx, q)
 			require.NoError(t, err)
 			if !strings.Contains(text, m.Text+"\n") {
 				omitted++
@@ -190,7 +190,7 @@ func TestAudit(t *testing.T) {
 					seen = true
 				}
 				if strings.HasPrefix(ep.ID, "canary") {
-					require.True(t, strings.HasPrefix(ep.Messages[0].Text, fmt.Sprintf("tenant%d ", j)))
+					require.True(t, strings.HasPrefix(ep.Text, fmt.Sprintf("tenant%d ", j)))
 				}
 			}
 			if !seen {
@@ -203,7 +203,7 @@ func TestAudit(t *testing.T) {
 	t.Logf("Recall filtered %d/100, Context omitted %d/100", filtered, omitted)
 	for j, bank := range []*Bank{b, other} {
 		for _, q := range queries[:50] {
-			text, err := bank.Context(ctx, q, 8192)
+			text, err := bank.Context(ctx, q)
 			require.NoError(t, err)
 			require.NotContains(t, text, fmt.Sprintf("tenant%d ", 1-j))
 		}

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kelindar/memo"
 	"github.com/kelindar/memo/internal/reader"
 	"golang.org/x/sync/errgroup"
 )
@@ -229,12 +228,12 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 
 const answerFormat = "\nReturn a non-empty string in the answer field, including when abstaining."
 
-func (m *models) answer(ctx context.Context, ds string, c Case, p memo.Reading, judge string) (Result, error) {
+func (m *models) answer(ctx context.Context, ds string, c Case, p reader.Evidence, judge string) (Result, error) {
 	if len(c.Rubric) > 0 {
 		p.Text = strings.TrimPrefix(p.Text, "[1970-01-01]\n")
 		p.Focused = strings.TrimPrefix(p.Focused, "[1970-01-01]\n")
 	}
-	q := reader.Input{Question: c.Question, Date: c.Date, Instructions: strings.TrimSuffix(c.Instructions, "\n"), Evidence: reader.Evidence(p)}
+	q := reader.Input{Question: c.Question, Date: c.Date, Instructions: strings.TrimSuffix(c.Instructions, "\n"), Evidence: p}
 	answer, packet, err := q.Answer(ctx, m.ask)
 	if err != nil {
 		return Result{}, err

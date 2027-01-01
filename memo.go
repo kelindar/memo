@@ -1,4 +1,4 @@
-// Package memo records conversations as searchable messages in a caller-owned Table store.
+// Package memo records conversations as searchable messages in a Table store.
 package memo
 
 import (
@@ -19,7 +19,8 @@ import (
 type Bank struct {
 	store      *table.Store
 	rows       *table.Table
-	cfg        Config
+	embedder   table.Embedder
+	defaults   options
 	mu         sync.Mutex
 	needsFlush bool
 }
@@ -30,14 +31,6 @@ type Message struct {
 	At      time.Time
 	Speaker string
 	Text    string
-}
-
-// Episode is an owned snapshot of one matching message.
-type Episode struct {
-	ID, Cue, Narrative string
-	Start, End         time.Time
-	Sources            []string
-	Messages           []Message `json:",omitempty"`
 }
 
 // Generator returns a JSON response to a text prompt.
@@ -75,36 +68,59 @@ type batchEmbedder interface {
 	EmbedBatch(context.Context, []string) ([][]float32, error)
 }
 
-// Config borrows providers for the bank's lifetime. They must support
-// concurrent calls. Use a new bank when changing embedding models.
-// EmbedBatch, when available, returns vectors in input order.
-type Config struct {
-	Generator Generator // Optional. Only Answer and AnswerAt use it.
-	Embedder  table.Embedder
-	Dims      int // Provider output width. Search uses up to the first 512 dimensions.
-}
-
-// Open binds one dedicated table. The caller retains ownership of store.
-func Open(ctx context.Context, store *table.Store, name string, cfg Config) (*Bank, error) {
-	if store == nil || strings.TrimSpace(name) == "" || cfg.Embedder == nil || cfg.Dims <= 0 {
+// Open opens the memo table at an existing s3://bucket[/prefix]. WithStore
+// makes location a table name in a borrowed store instead. Call Close when done.
+// Providers are borrowed and must support concurrent calls. The embedder must
+// return 512 dimensions unless WithDimensions overrides the width. EmbedBatch
+// must preserve input order. Use a new bank for a new embedding model.
+func Open(ctx context.Context, location string, embedder table.Embedder, opts ...Option) (*Bank, error) {
+	if strings.TrimSpace(location) == "" || embedder == nil {
 		return nil, errors.New("memo: invalid bank configuration")
 	}
+	cfg, err := configure(options{Limit: 8192, Dimensions: messageDims}, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.At.IsZero() || len(cfg.Rewrites) > 0 {
+		return nil, errors.New("memo: supply date and rewrites per query")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	store, name := cfg.Store, location
+	if store == nil {
+		store, err = table.New(location)
+		if err != nil {
+			return nil, fmt.Errorf("open store: %w", err)
+		}
+		name = "memo"
+	}
+	b := &Bank{store: store, embedder: embedder, defaults: cfg, needsFlush: true}
 	rows, err := store.Open(ctx, name, table.Schema{
 		"stream":    "TEXT",
 		"speaker":   "TEXT",
 		"text":      "TEXT",
 		"at":        "DATETIME",
-		"embedding": fmt.Sprintf("VECTOR8(%d)", min(cfg.Dims, messageDims)),
+		"embedding": fmt.Sprintf("VECTOR8(%d)", min(cfg.Dimensions, messageDims)),
 		"chunks":    "BLOB",
 	})
-	if err != nil {
-		return nil, fmt.Errorf("open bank: %w", err)
+	if err == nil {
+		b.rows = rows
+		err = b.recover(ctx)
 	}
-	b := &Bank{store: store, rows: rows, cfg: cfg, needsFlush: true}
-	if err := b.recover(ctx); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("open bank: %w", err), b.Close(ctx))
 	}
 	return b, nil
+}
+
+// Close releases an S3 store opened by Open. It does nothing for a borrowed store.
+// Finish bank operations first. A timed-out Close can be retried.
+func (b *Bank) Close(ctx context.Context) error {
+	if b.defaults.Store != nil {
+		return nil
+	}
+	return b.store.Close(ctx)
 }
 
 // An interrupted Wait can leave a locally visible write queued for upload.
@@ -128,7 +144,7 @@ func (b *Bank) embed(ctx context.Context, texts []string) ([][]float32, error) {
 	}
 	var vectors [][]float32
 	var err error
-	if batch, ok := b.cfg.Embedder.(batchEmbedder); ok && len(texts) > 1 {
+	if batch, ok := b.embedder.(batchEmbedder); ok && len(texts) > 1 {
 		vectors, err = batch.EmbedBatch(ctx, texts)
 	} else {
 		vectors = make([][]float32, len(texts))
@@ -136,7 +152,7 @@ func (b *Bank) embed(ctx context.Context, texts []string) ([][]float32, error) {
 			if err = ctx.Err(); err != nil {
 				return nil, err
 			}
-			vectors[i], err = b.cfg.Embedder.EmbedText(ctx, text)
+			vectors[i], err = b.embedder.EmbedText(ctx, text)
 			if err != nil {
 				break
 			}
@@ -158,7 +174,7 @@ func (b *Bank) embed(ctx context.Context, texts []string) ([][]float32, error) {
 				nonzero = true
 			}
 		}
-		if len(v) != b.cfg.Dims || !nonzero {
+		if len(v) != b.defaults.Dimensions || !nonzero {
 			return nil, errors.New("memo: invalid embedding")
 		}
 	}
@@ -168,41 +184,20 @@ func (b *Bank) embed(ctx context.Context, texts []string) ([][]float32, error) {
 // Recall yields a leading group of strong semantic matches in hybrid order.
 // It can return no matches. Context and Answer retain the full ranking for
 // assembling evidence. Retrieval starts when iteration begins.
-func (b *Bank) Recall(ctx context.Context, query string) iter.Seq2[Episode, error] {
-	return b.episodes(ctx, query, nil)
-}
-
-// Lookup yields only messages named explicitly in query, in hybrid order.
-// names maps message IDs to names and aliases. It is borrowed read-only during
-// iteration. Each name must match consecutive case-insensitive letter or number
-// tokens. A missing name never matches. Use Recall for implicit references.
-func (b *Bank) Lookup(ctx context.Context, query string, names map[string][]string) iter.Seq2[Episode, error] {
-	words := terms(query)
-	return b.episodes(ctx, query, func(h candidate) bool { return mentions(words, names[h.message.ID]) })
-}
-
-func (b *Bank) episodes(ctx context.Context, query string, filter func(candidate) bool) iter.Seq2[Episode, error] {
-	return func(yield func(Episode, error) bool) {
+func (b *Bank) Recall(ctx context.Context, query string) iter.Seq2[Message, error] {
+	return func(yield func(Message, error) bool) {
 		hits, err := b.rank(ctx, query)
 		if err != nil {
-			yield(Episode{}, err)
+			yield(Message{}, err)
 			return
 		}
-		keep := filter
-		if keep == nil {
-			threshold := recallCutoff(hits)
-			keep = func(h candidate) bool { return h.chunkScore >= threshold }
-		}
+		threshold := recallCutoff(hits)
 		for _, h := range hits {
 			if err := ctx.Err(); err != nil {
-				yield(Episode{}, err)
+				yield(Message{}, err)
 				return
 			}
-			if !keep(h) {
-				continue
-			}
-			m := h.message
-			if !yield(Episode{ID: m.ID, Cue: m.Speaker, Narrative: m.Text, Start: m.At, End: m.At, Sources: []string{m.ID}, Messages: []Message{m}}, nil) {
+			if h.chunkScore >= threshold && !yield(h.message, nil) {
 				return
 			}
 		}
@@ -237,19 +232,4 @@ func recallThreshold(hits []candidate) float64 {
 		}
 	}
 	return math.Inf(1)
-}
-
-func mentions(words, names []string) bool {
-	for _, name := range names {
-		phrase := terms(name)
-		if len(phrase) == 0 {
-			continue
-		}
-		for i := 0; i+len(phrase) <= len(words); i++ {
-			if slices.Equal(words[i:i+len(phrase)], phrase) {
-				return true
-			}
-		}
-	}
-	return false
 }

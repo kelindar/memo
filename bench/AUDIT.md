@@ -153,19 +153,19 @@ iterator and bypassed the benchmark ranking cache.
 
 | Operation | Samples | P50 | P95 |
 |---|---:|---:|---:|
-| Recall | 199 | 1.503 ms | 2.507 ms |
-| Context, 8,192 bytes | 199 | 2.000 ms | 2.511 ms |
-| Record acknowledgment to completed first ranking, populated bank | 50 | 1.535 ms | 2.044 ms |
+| Recall | 199 | 1.530 ms | 2.505 ms |
+| Context, 8,192 bytes | 199 | 2.000 ms | 2.999 ms |
+| Record acknowledgment to completed first ranking, populated bank | 50 | 1.534 ms | 2.065 ms |
 
-Record ingested 419 messages in 19 session writes in about 40 ms, or 10,412
+Record ingested 419 messages in 19 session writes in about 32 ms, or 13,002
 messages/s. All 100 writes appeared in the first full ranking. No polling delay
 was needed. The measured interval includes read execution. The initially empty
-bank had sub-clock-resolution median and p95, with a 0.674 ms maximum.
+bank had all 50 timings below clock resolution.
 
 Two named banks in one store received 50 pairs of identical IDs, stream names
 and synthetic matching vectors with distinct tenant text. No foreign canaries
 appeared in 100 rankings, 100 Recall iterations or 200 Context calls. Three
-queries filtered the new message in Recall and eleven omitted it in Context.
+queries filtered the new message in Recall. Context included it in all 100 reads.
 Visibility and selection are distinct. Banks are the tested boundary. Stream
 names alone do not isolate tenants. This test does not establish authentication,
 storage ACLs, cross-process replication lag or remote durability.

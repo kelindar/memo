@@ -120,7 +120,7 @@ func TestChunkMemory(t *testing.T) {
 func TestStoredChunks(t *testing.T) {
 	ctx := t.Context()
 	var embedded []string
-	cfg := Config{Dims: 1024, Embedder: EmbedBatchFunc(func(_ context.Context, inputs []string) ([][]float32, error) {
+	cfg := testConfig{Dims: 1024, Embedder: EmbedBatchFunc(func(_ context.Context, inputs []string) ([][]float32, error) {
 		out := make([][]float32, len(inputs))
 		for i, s := range inputs {
 			embedded = append(embedded, s)
@@ -139,7 +139,7 @@ func TestStoredChunks(t *testing.T) {
 	m := Message{ID: "x", At: time.Unix(100, 0).UTC(), Speaker: "Ana", Text: "I run.  I jog. I play piano."}
 	require.NoError(t, bank.Record(ctx, "session", []Message{m}))
 	assert.Equal(t, []string{"Ana: I run.\n", "Ana: I jog.\n", "Ana: I play piano.\n"}, embedded)
-	reopened, err := Open(ctx, bank.store, "episodes", cfg)
+	reopened, err := Open(ctx, "episodes", cfg.Embedder, WithDimensions(cfg.Dims), WithStore(bank.store))
 	require.NoError(t, err)
 	row, err := reopened.rows.Read(ctx, "m:x")
 	require.NoError(t, err)

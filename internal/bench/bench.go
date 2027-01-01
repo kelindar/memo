@@ -44,10 +44,6 @@ func readJSON(path string, dst any) error {
 }
 
 func newBank(ctx context.Context, embed memo.EmbedBatchFunc) (*memo.Bank, func(), error) {
-	return openBank(ctx, embed, nil)
-}
-
-func openBank(ctx context.Context, embed memo.EmbedBatchFunc, gen memo.Generator) (*memo.Bank, func(), error) {
 	server := mock.New("memo-test", "us-east-1")
 	server.SetRequestLogging(false)
 	key := aws.DeriveKey(server.URL(), "access", "secret", "us-east-1", "s3")
@@ -57,7 +53,7 @@ func openBank(ctx context.Context, embed memo.EmbedBatchFunc, gen memo.Generator
 		return nil, nil, err
 	}
 	closeBank := func() { store.Close(context.Background()); server.Close() }
-	b, err := memo.Open(ctx, store, "episodes", memo.Config{Dims: 512, Embedder: embed, Generator: gen})
+	b, err := memo.Open(ctx, "episodes", embed, memo.WithStore(store))
 	if err != nil {
 		closeBank()
 		return nil, nil, err

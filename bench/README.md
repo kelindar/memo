@@ -76,9 +76,9 @@ the entire conversation. Lexical F1 and persona simulation are excluded.
 
 ## Reader comparison
 
-The default runner uses `Bank.Prepare` and the same reading logic as
-`AnswerAt`. Only one packet reaches the reader. The report records that
-packet. Use `--single-pass` to compare with the original `Bank.Evidence`
+The default runner shares retrieval and reading logic with
+`Bank.Answer`. Only one packet reaches the reader. The report records that
+packet. Use `--single-pass` to compare with the original evidence packing
 and first-pass reader under the same limit. This control excludes the
 older dated retries, which could send multiple evidence packets.
 The cases informed development and have no independent holdout.

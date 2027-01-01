@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func recordConfig() Config {
-	return Config{Dims: 2,
+func recordConfig() testConfig {
+	return testConfig{Dims: 2,
 
 		Embedder: EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
 			vectors := make([][]float32, len(texts))
@@ -38,7 +38,7 @@ func TestRecord(t *testing.T) {
 	b := testBank(t, cfg)
 	require.NoError(t, b.Record(ctx, "s", []Message{first, first}))
 	require.NoError(t, b.Record(ctx, "s", []Message{first, second}))
-	reopened, err := Open(ctx, b.store, "episodes", cfg)
+	reopened, err := Open(ctx, "episodes", cfg.Embedder, WithDimensions(cfg.Dims), WithStore(b.store))
 	require.NoError(t, err)
 	require.NoError(t, reopened.Record(ctx, "s", []Message{first, second}))
 	assert.Equal(t, []string{"A: report\n", "B: pdf\n"}, inputs)
@@ -62,6 +62,6 @@ func TestRecordRetry(t *testing.T) {
 	b := testBank(t, cfg)
 	page := []Message{{ID: "1", At: time.Now(), Speaker: "Jo", Text: "hi"}}
 	assert.ErrorIs(t, b.Record(t.Context(), "s", page), context.Canceled)
-	b.cfg.Embedder = recordConfig().Embedder
+	b.embedder = recordConfig().Embedder
 	assert.NoError(t, b.Record(t.Context(), "s", page))
 }

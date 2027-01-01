@@ -32,7 +32,7 @@ func TestBank(t *testing.T) {
 	require.NoError(t, err)
 	defer closeBank()
 	require.NoError(t, bank.Record(ctx, "0", []memo.Message{{ID: "1", At: time.Unix(1, 0), Speaker: "Ana", Text: "I moved to Porto."}}))
-	text, err := bank.Evidence(ctx, "Porto", 8192, nil)
+	text, err := bank.Context(ctx, "Porto")
 	require.NoError(t, err)
 	require.Contains(t, text, "I moved to Porto.")
 }

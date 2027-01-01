@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/kelindar/memo"
+	"github.com/kelindar/memo/internal/config"
+	"github.com/kelindar/memo/internal/reader"
 	"github.com/tiktoken-go/tokenizer"
 )
 
@@ -63,7 +65,7 @@ func (m *models) vectors(ctx context.Context, texts []string) ([][]float32, erro
 // Invalidate packets on retrieval changes, keeping embeddings and model responses reusable.
 func revision() ([]byte, error) {
 	h := sha256.New()
-	for _, glob := range []string{"go.mod", "*.go", "internal/segment/*.go", "internal/bench/retrieval.go"} {
+	for _, glob := range []string{"go.mod", "*.go", "internal/segment/*.go", "internal/config/*.go", "internal/bench/retrieval.go"} {
 		paths, err := filepath.Glob(glob)
 		if err != nil {
 			return nil, err
@@ -91,7 +93,7 @@ type retrieval struct {
 	control bool
 }
 
-func (r retrieval) packets(ctx context.Context, h History) ([]memo.Reading, error) {
+func (r retrieval) packets(ctx context.Context, h History) ([]reader.Evidence, error) {
 	hash := sha256.New()
 	hash.Write(r.version)
 	fmt.Fprintf(hash, "bytes=%d tokens=%d control=%t\n", r.limit, r.tokens, r.control)
@@ -100,13 +102,13 @@ func (r retrieval) packets(ctx context.Context, h History) ([]memo.Reading, erro
 	}
 	prefix := hash.Sum(nil)
 	var bank *memo.Bank
-	packets := make([]memo.Reading, len(h.Cases))
+	packets := make([]reader.Evidence, len(h.Cases))
 	for i, c := range h.Cases {
 		key := sha256.Sum256(append(prefix, c.Prefix+"\x00"+c.Question...))
 		var blob []byte
 		err := r.ranks.QueryRowContext(ctx, "SELECT value FROM rankings WHERE key=?", key[:]).Scan(&blob)
 		if err == nil {
-			var row memo.Reading
+			var row reader.Evidence
 			if err = json.Unmarshal(blob, &row); err != nil {
 				return nil, err
 			}
@@ -150,12 +152,16 @@ func (r retrieval) packets(ctx context.Context, h History) ([]memo.Reading, erro
 			}
 			limit -= 12 + count(c.Prefix)
 		}
-		var row memo.Reading
-		if r.control {
-			row.Text, err = bank.Evidence(ctx, c.Question, limit, count)
-		} else {
-			row, err = bank.Prepare(ctx, c.Question, limit, count)
+		var row reader.Evidence
+		budget := memo.WithBudget(limit)
+		if count != nil {
+			budget = memo.WithTokens(limit, count)
 		}
+		_, err = bank.Context(ctx, c.Question, budget, func(o *config.Options) error {
+			o.Snapshot = &row
+			o.SinglePass = r.control
+			return nil
+		})
 		if err != nil {
 			return nil, err
 		}

@@ -16,22 +16,6 @@ import (
 
 const queryPrefix = "Instruct: Given a question about a conversation, retrieve passages that provide evidence to answer it.\nQuery: "
 
-// Context returns dated evidence in chronological order. Zero defaults to
-// 8 KiB, including the date headers and speaker labels.
-func (b *Bank) Context(ctx context.Context, question string, maxBytes int) (string, error) {
-	if maxBytes < 0 {
-		return "", errors.New("memo: negative context limit")
-	}
-	if maxBytes == 0 {
-		maxBytes = 8192
-	}
-	hits, err := b.rank(ctx, question)
-	if err != nil {
-		return "", err
-	}
-	return packMessages(hits, terms(question), maxBytes), ctx.Err()
-}
-
 type candidate struct {
 	message    Message
 	stream     string
@@ -58,7 +42,7 @@ func (b *Bank) query(ctx context.Context, question string) ([]float32, error) {
 	if err != nil {
 		return nil, err
 	}
-	return vectors[0][:min(messageDims, b.cfg.Dims)], nil
+	return vectors[0][:min(messageDims, b.defaults.Dimensions)], nil
 }
 
 func (b *Bank) rankVector(ctx context.Context, question string, query []float32) ([]candidate, error) {
@@ -97,14 +81,6 @@ func (b *Bank) rankVector(ctx context.Context, question string, query []float32)
 }
 
 // When a speaker is named, favor their turns in the verbatim window.
-func packMessages(hits []candidate, query []string, remaining int) string {
-	return renderMessages(selectMessages(hits, query, remaining))
-}
-
-func selectMessages(hits []candidate, query []string, remaining int) []Message {
-	return selectMeasured(hits, query, remaining, nil)
-}
-
 func selectMeasured(hits []candidate, query []string, remaining int, count func(string) int) []Message {
 	named := func(h candidate) bool {
 		return slices.Contains(query, strings.ToLower(h.message.Speaker))

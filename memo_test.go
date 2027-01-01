@@ -15,7 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func testBank(t *testing.T, cfg Config) *Bank {
+type testConfig struct {
+	Embedder  table.Embedder
+	Dims      int
+	Generator Generator
+}
+
+func testBank(t *testing.T, cfg testConfig) *Bank {
 	t.Helper()
 	server := mock.New("memo-test", "us-east-1")
 	t.Cleanup(server.Close)
@@ -23,7 +29,11 @@ func testBank(t *testing.T, cfg Config) *Bank {
 	store, err := table.New("s3://memo-test/test", table.WithBucket(s3.NewBucket(key, "memo-test")), table.WithFlushInterval(time.Millisecond))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, store.Close(context.Background())) })
-	b, err := Open(t.Context(), store, "episodes", cfg)
+	opts := []Option{WithStore(store), WithDimensions(cfg.Dims)}
+	if cfg.Generator != nil {
+		opts = append(opts, WithGenerator(cfg.Generator))
+	}
+	b, err := Open(t.Context(), "episodes", cfg.Embedder, opts...)
 	require.NoError(t, err)
 	return b
 }
@@ -35,28 +45,29 @@ func TestRecall(t *testing.T) {
 	at := time.Now().UTC()
 	require.NoError(t, b.Record(ctx, "s", []Message{{ID: "a", Speaker: "Al", At: at, Text: "Pasta"}, {ID: "b", Speaker: "Bea", At: at.Add(time.Minute), Text: "Tacos"}}))
 	calls := 0
-	b.cfg.Embedder = EmbedBatchFunc(func(context.Context, []string) ([][]float32, error) { calls++; return [][]float32{{1, 2}}, nil })
+	b.embedder = EmbedBatchFunc(func(context.Context, []string) ([][]float32, error) { calls++; return [][]float32{{1, 2}}, nil })
 	seq := b.Recall(ctx, "What did Bea eat?")
 	assert.Zero(t, calls)
 	var found []string
 	for e, err := range seq {
 		require.NoError(t, err)
-		found = append(found, e.Sources...)
-		e.Sources[0] = "changed"
+		found = append(found, e.ID)
+		assert.Equal(t, "Tacos", e.Text)
+		e.ID = "changed"
 		break
 	}
 	assert.Equal(t, []string{"b"}, found)
 	for e, err := range seq {
 		require.NoError(t, err)
-		found = append(found, e.Sources...)
+		found = append(found, e.ID)
 	}
 	assert.Equal(t, []string{"b", "b", "a"}, found)
 	assert.Equal(t, 2, calls)
 	cfg.Dims++
-	_, err := Open(ctx, b.store, "episodes", cfg)
+	_, err := Open(ctx, "episodes", cfg.Embedder, WithDimensions(cfg.Dims), WithStore(b.store))
 	assert.ErrorIs(t, err, table.ErrInvalidSchema)
 	for _, query := range []string{" ", "bad vector"} {
-		b.cfg.Embedder = EmbedBatchFunc(func(context.Context, []string) ([][]float32, error) { return [][]float32{{0, 0}}, nil })
+		b.embedder = EmbedBatchFunc(func(context.Context, []string) ([][]float32, error) { return [][]float32{{0, 0}}, nil })
 		n := 0
 		for e, err := range b.Recall(ctx, query) {
 			assert.Error(t, err)
@@ -104,52 +115,8 @@ func TestBankSchema(t *testing.T) {
 	schema["model_id"] = "TEXT"
 	_, err := b.store.Open(ctx, "legacy", schema)
 	require.NoError(t, err)
-	_, err = Open(ctx, b.store, "legacy", cfg)
+	_, err = Open(ctx, "legacy", cfg.Embedder, WithDimensions(cfg.Dims), WithStore(b.store))
 	require.ErrorIs(t, err, table.ErrInvalidSchema)
-}
-
-func TestLookup(t *testing.T) {
-	ctx := t.Context()
-	b := testBank(t, recordConfig())
-	now := time.Now()
-	require.NoError(t, b.Record(ctx, "s", []Message{
-		{ID: "a", Speaker: "Lee", Text: "Projet", At: now},
-		{ID: "b", Speaker: "Jo", Text: "Unrelated", At: now},
-		{ID: "c", Speaker: "Lee", Text: "Офис", At: now},
-	}))
-	names := map[string][]string{"a": {"Projet", "Île Verte"}, "b": {"Ver", "!"}, "c": {"Москва"}}
-	t.Run("explicit names", func(t *testing.T) {
-		const q = "ÎLE-VERTE, Москва?"
-		var got, want []string
-		for ep, err := range b.Recall(ctx, q) {
-			require.NoError(t, err)
-			if ep.ID != "b" {
-				want = append(want, ep.ID)
-			}
-		}
-		for ep, err := range b.Lookup(ctx, q, names) {
-			require.NoError(t, err)
-			got = append(got, ep.ID)
-		}
-		require.Len(t, want, 2)
-		assert.Equal(t, want, got)
-	})
-	t.Run("no substring or partial phrase", func(t *testing.T) {
-		for _, err := range b.Lookup(ctx, "Île vertebrale", names) {
-			require.NoError(t, err)
-			t.Fatal("unexpected match")
-		}
-	})
-	t.Run("cancelled", func(t *testing.T) {
-		stopped, cancel := context.WithCancel(ctx)
-		cancel()
-		n := 0
-		for _, err := range b.Lookup(stopped, "Москва", names) {
-			assert.ErrorIs(t, err, context.Canceled)
-			n++
-		}
-		assert.Equal(t, 1, n)
-	})
 }
 
 func TestRecallCutoff(t *testing.T) {
@@ -209,4 +176,39 @@ func TestRecallAbstention(t *testing.T) {
 		}
 		assert.Equal(t, want, n)
 	}
+}
+
+func TestOpenS3(t *testing.T) {
+	server := mock.New("memo-test", "us-east-1")
+	defer server.Close()
+	server.SetRequestLogging(false)
+	t.Setenv("AWS_ACCESS_KEY_ID", "access")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_ROLE_ARN", "")
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
+	t.Setenv("S3_ENDPOINT", server.URL())
+	ctx := t.Context()
+	embedder := EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
+		vectors := make([][]float32, len(texts))
+		for i := range vectors {
+			vectors[i] = make([]float32, 512)
+			vectors[i][0] = 1
+		}
+		return vectors, nil
+	})
+	const url = "s3://memo-test/support"
+	b, err := Open(ctx, url, embedder)
+	require.NoError(t, err)
+	defer b.Close(ctx)
+	require.NoError(t, b.Record(ctx, "s", []Message{{ID: "1", Speaker: "Jo", Text: "coffee", At: time.Now()}}))
+	require.NoError(t, b.Close(ctx))
+	assert.ErrorIs(t, b.store.Flush(ctx), table.ErrClosed)
+	reopened, err := Open(ctx, url, embedder)
+	require.NoError(t, err)
+	defer reopened.Close(ctx)
+	text, err := reopened.Context(ctx, "drink")
+	require.NoError(t, err)
+	assert.Contains(t, text, "coffee")
 }

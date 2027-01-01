@@ -75,27 +75,24 @@ func TestContext(t *testing.T) {
 	b := testBank(t, cfg)
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, b.Record(ctx, "s", []Message{{ID: "1", Speaker: "Jo", Text: "café", At: at}}))
-	const want = "[2026-01-01]\nJo: café\n"
-	for _, limit := range []int{0, len(want), len(want) - 1} {
-		got, err := b.Context(ctx, "where", limit)
+	const full = "Complete source in this scope (Jo):\n[2026-01-01]\nJo: café\n"
+	const short = "Jo [s]: café\n"
+	for limit, want := range map[int]string{8192: full, len(short): short, len(short) - 1: ""} {
+		got, err := b.Context(ctx, "where", WithBudget(limit))
 		require.NoError(t, err)
-		if limit == len(want)-1 {
-			assert.Empty(t, got)
-		} else {
-			assert.Equal(t, want, got)
-		}
+		assert.Equal(t, want, got)
 	}
 	assert.Zero(t, calls)
-	got, err := b.Answer(ctx, "where", 0)
+	got, err := b.Answer(ctx, "where")
 	require.NoError(t, err)
 	assert.Equal(t, "café", got)
 	assert.Equal(t, 1, calls)
-	b.cfg.Generator = nil
-	_, err = b.Answer(ctx, "where", 0)
+	b.defaults.Generate = nil
+	_, err = b.Answer(ctx, "where")
 	assert.ErrorContains(t, err, "generator")
-	_, err = b.Context(ctx, " ", 0)
+	_, err = b.Context(ctx, " ")
 	assert.Error(t, err)
-	_, err = b.Context(ctx, "where", -1)
+	_, err = b.Context(ctx, "where", WithBudget(-1))
 	assert.Error(t, err)
 }
 
@@ -143,4 +140,8 @@ func TestIndependentPassages(t *testing.T) {
 	}
 	rankDialogue(hits, terms("manual"))
 	assert.Equal(t, want, hits)
+}
+
+func packMessages(hits []candidate, query []string, limit int) string {
+	return renderMessages(selectMeasured(hits, query, limit, nil))
 }

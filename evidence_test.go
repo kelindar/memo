@@ -24,36 +24,36 @@ func TestEvidence(t *testing.T) {
 		{ID: "d", Speaker: "丙", At: at, Text: "明日"},
 	}))
 	var calls []string
-	b.cfg.Embedder = EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
+	b.embedder = EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
 		calls = append(calls, texts...)
 		return [][]float32{{1, 2}}, nil
 	})
 	t.Run("validation", func(t *testing.T) {
-		_, err := b.Evidence(ctx, "質問", 0, nil)
+		_, err := b.Context(ctx, "質問", WithBudget(0))
 		assert.Error(t, err)
-		_, err = b.Evidence(ctx, "質問", 200, nil, " ")
+		_, err = b.Context(ctx, "質問", WithBudget(200), WithRewrites(" "))
 		assert.Error(t, err)
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
-		_, err = b.Evidence(cancelled, "質問", 200, nil)
+		_, err = b.Context(cancelled, "質問", WithBudget(200))
 		assert.ErrorIs(t, err, context.Canceled)
 		assert.Empty(t, calls)
 	})
 	t.Run("units", func(t *testing.T) {
 		calls = nil
-		packet, err := b.Evidence(ctx, "質問", 100, utf8.RuneCountInString)
+		packet, err := b.Context(ctx, "質問", WithTokens(100, utf8.RuneCountInString))
 		require.NoError(t, err)
 		assert.Equal(t, []string{queryPrefix + "質問"}, calls)
 		assert.LessOrEqual(t, utf8.RuneCountInString(packet), 100)
 		assert.Contains(t, packet, "甲: 何時ですか？\n乙: 午後三時。\n甲: ありがとう。")
 		assert.NotContains(t, packet, "Complete source")
-		packet, err = b.Evidence(ctx, "質問", 1, nil)
+		packet, err = b.Context(ctx, "質問", WithBudget(1))
 		require.NoError(t, err)
 		assert.Empty(t, packet)
 	})
 	t.Run("complete", func(t *testing.T) {
 		calls = nil
-		packet, err := b.Evidence(ctx, "質問", 8192, nil, "時間")
+		packet, err := b.Context(ctx, "質問", WithBudget(8192), WithRewrites("時間"))
 		require.NoError(t, err)
 		assert.Equal(t, []string{queryPrefix + "質問", queryPrefix + "時間"}, calls)
 		assert.Contains(t, packet, "Complete source in this scope (甲):")
@@ -94,15 +94,15 @@ func TestDialoguePacking(t *testing.T) {
 	require.NoError(t, err)
 	expect := packMessages(balance(hits, 8192), terms(q), 8192)
 	var calls int
-	b.cfg.Embedder = EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
+	b.embedder = EmbedBatchFunc(func(_ context.Context, texts []string) ([][]float32, error) {
 		calls += len(texts)
 		return [][]float32{{1, 2}}, nil
 	})
-	packet, err := b.Evidence(ctx, q, 8192, nil, "unused")
+	packet, err := b.Context(ctx, q, WithBudget(8192), WithRewrites("unused"))
 	require.NoError(t, err)
 	assert.Equal(t, expect, packet)
 	assert.Equal(t, 1, calls)
-	packet, err = b.Evidence(ctx, q, 30, utf8.RuneCountInString)
+	packet, err = b.Context(ctx, q, WithTokens(30, utf8.RuneCountInString))
 	require.NoError(t, err)
 	assert.NotEmpty(t, packet)
 	assert.LessOrEqual(t, utf8.RuneCountInString(packet), 30)
@@ -116,7 +116,7 @@ func TestEvidenceIsolation(t *testing.T) {
 		require.NoError(t, b.Record(ctx, "shared", []Message{{ID: "same", Speaker: "notice", At: time.Unix(1, 0), Text: text[i]}}))
 	}
 	for i, b := range banks {
-		got, err := b.Evidence(ctx, text[1-i], 4096, nil, text[i])
+		got, err := b.Context(ctx, text[1-i], WithBudget(4096), WithRewrites(text[i]))
 		require.NoError(t, err)
 		assert.Contains(t, got, text[i])
 		assert.NotContains(t, got, text[1-i])

@@ -2,69 +2,12 @@ package memo
 
 import (
 	"cmp"
-	"context"
-	"errors"
+
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
-
-// Evidence packs mixed conversations and reference passages into limit units.
-// count must return a nonnegative size and zero for "" (nil counts UTF-8 bytes).
-// Conversation-only banks use speaker-balanced packing and ignore rewrites.
-// Optional rewrites search the same bank for additional reference passages.
-// The counter and rewrites are used only during this call. No generator is used.
-//
-// A source is all messages by one speaker in the original search snapshot.
-// Small sources may be included in full even if unrelated to the question.
-// Completeness describes stored records only. Use one bank per access scope.
-func (b *Bank) Evidence(ctx context.Context, question string, limit int, count func(string) int, rewrites ...string) (string, error) {
-	if limit <= 0 {
-		return "", errors.New("memo: evidence limit must be positive")
-	}
-	if !valid(question) {
-		return "", errors.New("memo: empty query")
-	}
-	for _, q := range rewrites {
-		if !valid(q) {
-			return "", errors.New("memo: empty rewrite")
-		}
-	}
-	hits, err := b.rank(ctx, question)
-	if err != nil || len(hits) == 0 {
-		return "", err
-	}
-	// Balance compares byte lengths. Use its default window for custom units.
-	window := limit
-	if count != nil {
-		window = 8192
-	}
-	balance(hits, window)
-	participants := dialogueSpeakers(hits)
-	var packet string
-	if slices.ContainsFunc(hits, func(h candidate) bool { return !participants[h.message.Speaker] }) {
-		if count == nil {
-			count = func(s string) int { return len(s) }
-		}
-		var extra [][]candidate
-		for _, q := range rewrites {
-			list, err := b.rank(ctx, q)
-			if err != nil {
-				return "", err
-			}
-			extra = append(extra, balance(list, window))
-		}
-		packet = evidence(hits, extra, participants, limit, count)
-	} else {
-		turns := selectMeasured(hits, terms(question), limit, count)
-		packet = fitTurns("", turns, limit, count)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	return packet, nil
-}
 
 // A speaker who participates in a conversation may also have solo streams.
 func dialogueSpeakers(hits []candidate) map[string]bool {

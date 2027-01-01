@@ -11,34 +11,61 @@ import (
 	"github.com/kelindar/memo/internal/reader"
 )
 
-// Reading holds the evidence for a single query. Focused is empty if there
-// is no narrower selection. Each alternative fits the caller's budget.
-type Reading reader.Evidence
+// Context returns one evidence packet without generation. The default
+// is 8 KiB. Small sources can appear in full, so isolate access scopes by bank.
+func (b *Bank) Context(ctx context.Context, question string, opts ...Option) (string, error) {
+	q, err := b.prepare(ctx, question, opts)
+	return q.Text, err
+}
 
-// Prepare retrieves evidence without calling the generator. As in Evidence,
-// count measures the budget in caller-defined units. Nil counts bytes.
-func (b *Bank) Prepare(ctx context.Context, question string, limit int, count func(string) int) (Reading, error) {
-	if limit <= 0 {
-		return Reading{}, errors.New("memo: evidence limit must be positive")
+func (b *Bank) prepare(ctx context.Context, question string, opts []Option) (reader.Input, error) {
+	var q reader.Input
+	o, err := configure(b.defaults.Read(), opts)
+	if err != nil {
+		return q, err
+	}
+	if o.Store != nil || o.Generate != nil || o.Dimensions != 0 {
+		return q, errors.New("memo: supply store, dimensions and generator at Open")
+	}
+	q.Question = question
+	if !o.At.IsZero() {
+		q.Date = o.At.Format(time.DateOnly)
 	}
 	hits, err := b.rank(ctx, question)
 	if err != nil || len(hits) == 0 {
-		return Reading{}, err
+		return q, err
 	}
-	r := prepare(hits, question, limit, count)
-	return r, ctx.Err()
+	speakers := dialogueSpeakers(hits)
+	var extra [][]candidate
+	if len(o.Rewrites) > 0 && slices.ContainsFunc(hits, func(h candidate) bool { return !speakers[h.message.Speaker] }) {
+		for _, phrase := range o.Rewrites {
+			list, err := b.rank(ctx, phrase)
+			if err != nil {
+				return q, err
+			}
+			extra = append(extra, list)
+		}
+	}
+	q.Evidence = prepare(hits, question, o, speakers, extra)
+	if err := ctx.Err(); err != nil {
+		return reader.Input{}, err
+	}
+	if o.Snapshot != nil {
+		*o.Snapshot = q.Evidence
+	}
+	return q, nil
 }
 
 // Scale the short lookup window to the counter. Custom counters are
 // intended for tokens. Byte budgets retain the original 8 KiB window.
-func prepare(hits []candidate, question string, room int, count func(string) int) Reading {
+func prepare(hits []candidate, question string, o options, speakers map[string]bool, extra [][]candidate) reader.Evidence {
+	room, count := o.Limit, o.Count
 	window, small := 8192, 2000
 	if count == nil {
 		window, small = room, 8192
 		count = func(s string) int { return len(s) }
 	}
-	var r Reading
-	speakers := dialogueSpeakers(hits)
+	var r reader.Evidence
 	first := make(map[string]string)
 	for _, h := range hits[:min(3, len(hits))] {
 		first[h.stream] = h.message.Speaker
@@ -59,9 +86,19 @@ func prepare(hits []candidate, question string, room int, count func(string) int
 		}
 	}
 	slices.Sort(r.Speakers)
+	if o.SinglePass {
+		balance(hits, window)
+		if r.Documents {
+			return reader.Evidence{Text: evidence(hits, nil, speakers, room, count)}
+		}
+		return reader.Evidence{Text: fitTurns("", selectMeasured(hits, terms(question), room, count), room, count)}
+	}
 	if r.Documents {
 		balanceMeasured(hits, room, count)
-		r.Text = evidence(hits, nil, speakers, room, count)
+		for _, list := range extra {
+			balanceMeasured(list, room, count)
+		}
+		r.Text = evidence(hits, extra, speakers, room, count)
 		return r
 	}
 
