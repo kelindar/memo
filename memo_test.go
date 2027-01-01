@@ -152,6 +152,15 @@ func TestLookup(t *testing.T) {
 	})
 }
 
+func TestRecallCutoff(t *testing.T) {
+	weak := []candidate{{chunkScore: .48, uniqueTerm: true}, {chunkScore: .46}}
+	assert.Equal(t, .60, recallCutoff(weak))
+	strong := []candidate{{chunkScore: .70}, {chunkScore: .58, uniqueTerm: true}}
+	assert.Equal(t, .70, recallCutoff(strong))
+	assert.Equal(t, .58, strong[1].chunkScore)
+	assert.True(t, math.IsInf(recallCutoff([]candidate{{chunkScore: .2, uniqueTerm: true}}), 1))
+}
+
 func TestRecallThreshold(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

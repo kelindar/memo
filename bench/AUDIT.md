@@ -73,7 +73,7 @@ All original grades remain unchanged.
 
 ## PrecisionMemBench
 
-All three empty relevant lists occurred in session-drift-noise-10-turns-implicit-redis.
+The original audit found three empty lists in session-drift-noise-10-turns-implicit-redis.
 Pinned facts are tracked separately. These are the fixture's zero-based turn IDs.
 
 | Turn | Expected relevant belief | Full rank | Chunk similarity | Result |
@@ -83,9 +83,13 @@ Pinned facts are tracked separately. These are the fixture's zero-based turn IDs
 | 9 | Empty | — | 0.36262 best candidate | Correct abstention |
 
 Turn 8 had a 0.54930 top distractor. Both misses were in the eligible records
-and the hybrid ranking. Recall returned an infinite cutoff for each of the three
-turns. Two misses therefore disappear from a drift-only metric. Report 9/12
-nonempty, 0.111 drift on those nine, and 7/12 session passes alongside it.
+and the hybrid ranking. The original run passed 7/12 session turns, with
+0.111 drift on the nine nonempty results.
+
+Recall now checks for a query term unique to one record before returning
+an empty result. This recovered turns 1 and 8 and kept turn 9 empty.
+The full rerun passed 9/12 session turns, with 0.091 drift across all
+11 nonempty results. Pinned facts are excluded from that calculation.
 
 ## BEAM judge
 

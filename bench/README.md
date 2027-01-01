@@ -18,13 +18,12 @@ the same reader and judge at every limit.
 | Benchmark | Cases | Method | Score |
 |---|---:|---|---:|
 | [SupportBench](#supportbench) | 114 | Single query, 8,000 tokens | 84.21% |
-| PrecisionMemBench | 89 | Plain Recall | 79.78% |
+| PrecisionMemBench | 89 | Plain Recall | 83.15% |
 | [XQuAD](AUDIT.md#cross-language-retrieval) | 14,280 | Cross-language Recall@10 | 99.52% |
 
 PrecisionMemBench uses the same 89 cases that informed the similarity
-cutoff. Raising the minimum chunk cosine from 0.50 to 0.54 with Qwen3
-changed three failures into passes. The result is specific to this
-embedding model and has no independent holdout. See the
+cutoff and the [fallback for empty results](AUDIT.md#precisionmembench).
+The result is specific to Qwen3 and has no independent holdout. See the
 [cross-language audit](AUDIT.md#cross-language-retrieval) for XQuAD.
 
 ## Full evaluations

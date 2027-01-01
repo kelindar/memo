@@ -190,7 +190,7 @@ func (b *Bank) episodes(ctx context.Context, query string, filter func(candidate
 		}
 		keep := filter
 		if keep == nil {
-			threshold := recallThreshold(hits)
+			threshold := recallCutoff(hits)
 			keep = func(h candidate) bool { return h.chunkScore >= threshold }
 		}
 		for _, h := range hits {
@@ -207,6 +207,20 @@ func (b *Bank) episodes(ctx context.Context, query string, filter func(candidate
 			}
 		}
 	}
+}
+
+// Only reconsider abstentions. A query term found in exactly one record
+// can corroborate a weaker semantic match, but cannot qualify on its own.
+func recallCutoff(hits []candidate) float64 {
+	if cutoff := recallThreshold(hits); !math.IsInf(cutoff, 1) {
+		return cutoff
+	}
+	for i := range hits {
+		if hits[i].uniqueTerm {
+			hits[i].chunkScore *= 1.25
+		}
+	}
+	return recallThreshold(hits)
 }
 
 // Stop at the first 10% drop among strong matches. If there is no

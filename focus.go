@@ -38,6 +38,7 @@ type candidate struct {
 	position   int
 	score      float64
 	chunkScore float64
+	uniqueTerm bool
 	lo, hi     int
 }
 
@@ -202,6 +203,9 @@ func addKeywords(lex []candidate, names []string) {
 		rr[i] = i
 		for _, w := range names {
 			n := float64(f[w])
+			if n > 0 && df[w] == 1 {
+				lex[i].uniqueTerm = true
+			}
 			scoresLex[i] += math.Log((float64(len(lex))+1)/(float64(df[w])+.5)) * 2.2 * n / (n + 1.2*(.25+.75*lens[i]/avg))
 		}
 	}
