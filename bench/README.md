@@ -8,10 +8,10 @@
 | LoCoMo standard | 1,540 | Accuracy | 78.18% | 78.38% | 79.35% |
 | LongMemEval-S | 500 | Accuracy | 90.80% | 90.20% | 91.40% |
 | REALTALK | 728 | Mean judge score | 67.36% | 68.22% | 69.89% |
-| BEAM 1M | 700 | Mean rubric score | 58.77% | — | — |
-| BEAM 10M | 200 | Mean rubric score | 44.11% | — | — |
+| BEAM 1M | 700 | Mean rubric score | 58.77% | 60.63% | 65.32% |
+| BEAM 10M | 200 | Mean rubric score | 44.11% | 48.19% | 56.20% |
 
-LoCoMo standard excludes adversarial questions. Each budget applies to one evidence packet. Dashes indicate pending evaluations.
+LoCoMo standard excludes adversarial questions. Each budget applies to one evidence packet.
 LongMemEval-S supplies a question date. The runner shares the library's reader and records the evidence it used.
 
 | Benchmark | Cases | Method | Score |

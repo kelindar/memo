@@ -29,7 +29,7 @@ to answer questions about them.
 
 <p align="center">
   <a href="bench/README.md#full-results">
-    <img src=".github/benchmarks.svg" width="900" alt="Benchmark results with one evidence packet of 8, 16 or 32 KiB. Dashes indicate pending evaluations. Open the table for the results in text.">
+    <img src=".github/benchmarks.svg" width="900" alt="Benchmark results with one evidence packet of 8, 16 or 32 KiB. Open the table for the results in text.">
   </a>
 </p>
 

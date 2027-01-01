@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="832" viewBox="0 0 1000 832" role="img" aria-labelledby="title description">
   <title id="title">Memo benchmark results by evidence limit</title>
-  <desc id="description">Full runs at 8, 16 and 32 KiB per read. Green marks the best comparable score. Dashes indicate pending evaluations. The final three scores each span all columns.</desc>
+  <desc id="description">Full runs at 8, 16 and 32 KiB per read. Green marks the best score in each row. The final three scores each span all columns.</desc>
   <style>
     text { fill:#1b2527; font: 600 26px 'Segoe UI',Arial,sans-serif; font-variant-numeric:tabular-nums }
     .title { font: bold 27px Georgia,'Times New Roman',serif }
@@ -68,8 +68,8 @@
     <text class="sub" x="45" y="22">Mean rubric score · 700</text>
     <g text-anchor="middle">
       <text x="445" y="9">58.77%</text>
-      <text x="655" y="9">—</text>
-      <text x="865" y="9">—</text>
+      <text x="655" y="9">60.63%</text>
+      <text class="best" x="865" y="9">65.32%</text>
     </g>
   </g>
   <g transform="translate(0 571)">
@@ -77,8 +77,8 @@
     <text class="sub" x="45" y="22">Mean rubric score · 200</text>
     <g text-anchor="middle">
       <text x="445" y="9">44.11%</text>
-      <text x="655" y="9">—</text>
-      <text x="865" y="9">—</text>
+      <text x="655" y="9">48.19%</text>
+      <text class="best" x="865" y="9">56.20%</text>
     </g>
   </g>
   <g transform="translate(0 653)">
