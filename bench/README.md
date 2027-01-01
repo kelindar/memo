@@ -4,19 +4,19 @@
 
 | Benchmark | Cases | Metric | 8 KiB | 16 KiB | 32 KiB |
 |---|---:|---|---:|---:|---:|
-| LoCoMo overall | 1,986 | Accuracy | 80.26% | 81.17% | 81.72% |
-| LoCoMo standard | 1,540 | Accuracy | 77.60% | 78.77% | 79.48% |
-| LongMemEval-S | 500 | Accuracy | 90.60% | 90.40% | 89.00% |
-| REALTALK | 728 | Mean judge score | 66.82% | 68.66% | 69.17% |
-| BEAM 1M | 700 | Mean rubric score | 56.53% | 59.31% | 60.93% |
-| BEAM 10M | 200 | Mean rubric score | 43.74% | 47.86% | 49.47% |
+| LoCoMo overall | 1,986 | Accuracy | 80.36% | 81.12% | 81.97% |
+| LoCoMo standard | 1,540 | Accuracy | 78.18% | 78.38% | 79.35% |
+| LongMemEval-S | 500 | Accuracy | 90.80% | 90.20% | 91.40% |
+| REALTALK | 728 | Mean judge score | 67.36% | 68.22% | 69.89% |
+| BEAM 1M | 700 | Mean rubric score | 58.77% | — | — |
+| BEAM 10M | 200 | Mean rubric score | 44.11% | — | — |
 
-LoCoMo standard excludes adversarial questions. Each budget applies per read.
+LoCoMo standard excludes adversarial questions. Each budget applies to one evidence packet. Dashes indicate pending evaluations.
 LongMemEval-S supplies a question date. The runner shares the library's reader and records the evidence it used.
 
 | Benchmark | Cases | Method | Score |
 |---|---:|---|---:|
-| [SupportBench](#supportbench) | 114 | Single query, 8,000 tokens | 84.21% |
+| [SupportBench](#supportbench) | 114 | Single query, 8,000 tokens | 87.72% |
 | PrecisionMemBench | 89 | Plain Recall | 83.15% |
 | [XQuAD](AUDIT.md#cross-language-retrieval) | 14,280 | Cross-language Recall@10 | 99.52% |
 
