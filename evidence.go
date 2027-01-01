@@ -12,7 +12,7 @@ import (
 
 // Evidence packs mixed conversations and reference passages into limit units.
 // count must return a nonnegative size and zero for "" (nil counts UTF-8 bytes).
-// Conversation-only banks use Answer's first-pass packing and ignore rewrites.
+// Conversation-only banks use speaker-balanced packing and ignore rewrites.
 // Optional rewrites search the same bank for additional reference passages.
 // The counter and rewrites are used only during this call. No generator is used.
 //

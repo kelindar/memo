@@ -80,8 +80,7 @@ rewrites fail before embedding. Provider failures return no partial packet.
 
 The original question's Table snapshot defines membership. A speaker who
 appears in any multi-speaker stream is a dialogue participant throughout
-the bank. If everyone participates, Evidence reuses the balanced first
-read from Answer and skips rewrites. Otherwise a source groups
+the bank. If everyone participates, Evidence balances speakers and skips rewrites. Otherwise a source groups
 all messages with the same speaker across streams. A complete source fits
 in 1/16 of the budget, with at most 1/8 spent on all such sources and
 their labels. A complete label covers only records in the bank. Applications
@@ -97,15 +96,13 @@ alternate passage hits from the same bank. Records that do not fit are skipped.
 
 ### Answer routing
 
-AnswerAt appends the supplied local calendar date to the question for the reader. Answer omits this date. Both reuse the Context ranking and packing rules. Each reading has its own byte limit, including the draft for a review. Instructions, question and output are outside the limit. A retry can use two more retrieval packets and a final check.
+Answer and AnswerAt rank the messages once. AnswerAt supplies the local calendar date of the question. The default evidence limit is 8 KiB, including dates and speaker names. The question, instructions, generated notes and answer are outside that limit.
 
-1. Keep the top three turns in place. If a speaker averages more than one-sixteenth of the budget per turn among the first 64 hits, multiply that speaker's later rank positions by five. Ask the generator for a JSON answer and an abstention flag. An answer without the flag ends the call for compatibility.
-2. On abstention, read the original ranking again. A second abstention promotes nearby same-speaker turns from the same stream around the three leading hits. If a proposed answer names an additional speaker when the question names a speaker, check whether the reply answers the question. Keep the first answer if that check rejects the proposal or the check input exceeds the limit.
-3. When a date and notes are available, review the answer as of that date. For a direct answer, accept an update only if the reviewer quotes two distinct values present in the notes. After a retry, compare the first reading with the retry answer unless a speaker check already ran. Skip a review that would exceed the byte limit.
-4. For other direct answers, plan up to two complementary searches from the question alone. Both must reach cosine similarity 0.70 with the original query to proceed. Interleave three unique original hits with one from each search, apply the speaker adjustment and review the draft if the packet differs from the original ranking and fits alongside the draft.
+1. Prepare packs messages without a generator. For a mixed bank it selects dialogue and reference passages together. For a compact read or a question naming a participant in a short conversation, it balances speakers and keeps the strongest turns. A strong isolated match can limit a larger read to one session or a smaller window.
+2. For long messages, Prepare keeps the first three hits intact and uses matching excerpts for later long turns. When the best matches come from short sessions it can also prepare a narrower packet from those sessions. Each packet fits the limit. A question-only classification can choose between them or guide the reader on calculations, dates and conflicting evidence.
+3. Only one generation receives retrieved evidence. The reader returns an answer, evidence notes and an abstention flag. A final check can use the draft and notes to resolve a speaker mismatch, preserve a partial answer or verify an update. A dated correction must cite the previous and replacement values in the notes.
 
-The provider receives up to four sequential generation calls. A provider failure or invalid required response returns an error without a partial answer. Memo stores no generated text. The host selects model and reasoning settings.
-
+Memo stores no model output. The host chooses the model. Each question uses one embedding and up to three generator calls. Generator errors and invalid required responses return an error.
 
 ### Cursor ownership and timing
 

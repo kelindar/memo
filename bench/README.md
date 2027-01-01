@@ -12,8 +12,7 @@
 | BEAM 10M | 200 | Mean rubric score | 43.74% | 47.86% | 49.47% |
 
 LoCoMo standard excludes adversarial questions. Each budget applies per read.
-LongMemEval-S supplies a question date and uses `AnswerAt`. The other rows use
-the same reader and judge at every limit.
+LongMemEval-S supplies a question date. The runner shares the library's reader and records the evidence it used.
 
 | Benchmark | Cases | Method | Score |
 |---|---:|---|---:|
@@ -36,9 +35,8 @@ answers, evidence, per-case scores and usage.
 ```sh
 go run ./cmd/bench run --full
 go run ./cmd/bench run --full realtalk -o .locomo/bench/realtalk.json
-go run ./cmd/bench run --full longmemeval --single-pass -o .locomo/bench/control.json
-go run ./cmd/bench run --full locomo support -o .locomo/bench/before.json
-go run ./cmd/bench run --full locomo support -o .locomo/bench/after.json
+go run ./cmd/bench run --full --single-pass --evidence-tokens 8000 -o .locomo/bench/before.json
+go run ./cmd/bench run --full --evidence-tokens 8000 -o .locomo/bench/after.json
 go run ./cmd/bench compare .locomo/bench/before.json .locomo/bench/after.json
 go run ./cmd/bench failures support --report .locomo/bench/after.json
 go run ./cmd/bench cache
@@ -50,24 +48,16 @@ Comparisons require identical suites and IDs. [Cross-language retrieval](AUDIT.m
 ## Evidence limits
 
 `--evidence-bytes` sets the maximum UTF-8 bytes per read for LoCoMo,
-LongMemEval-S, REALTALK and BEAM. The default is 8192. It includes dates,
-speaker names and any draft passed to a review. The query and reader
-instructions are outside the limit. SupportBench retains its 8,000-token
-protocol and PrecisionMemBench measures plain Recall without a reader.
-`--budget` is always a dollar cap.
+LongMemEval-S, REALTALK and BEAM. The default is 8192. Use
+`--evidence-tokens 8000` instead to count tokens with `o200k_base`.
+Both limits include dates and speaker names. The question, instructions
+and generated notes are separate. SupportBench defaults to 8,000 tokens
+including its requester and date. PrecisionMemBench measures plain Recall.
+`--budget` is the dollar cap.
 
 Use the same frozen reference for each limit. Packet cache keys include
 the limit. Identical prompts and embeddings can be reused across limits.
 Only the default limit can be frozen as the regression reference.
-
-| Full LoCoMo | 8 KiB | 16 KiB | Gained | Lost |
-|---|---:|---:|---:|---:|
-| Overall (1,986) | 80.26% | 81.17% | 87 | 69 |
-| Standard (1,540) | 77.60% | 78.77% | 75 | 57 |
-
-The same reader and judge scored both limits. The larger packet improved
-the net count by 18. The gain is small relative to the number of answers
-that changed in both directions.
 
 ## REALTALK
 
@@ -84,32 +74,18 @@ from 0 to 1, expressed as a percentage. Memo uses Luna for both calls.
 This measures retrieval with limited evidence. The original script supplies
 the entire conversation. Lexical F1 and persona simulation are excluded.
 
-## Dated conversations
+## Reader comparison
 
-For conversations with explicit question dates and no custom instructions
-or rubric, the runner calls `Bank.AnswerAt`. LongMemEval-S supplies those
-dates. Each read is limited to 8 KiB, including any draft or prior notes.
-The report records the first evidence packet. Use `--single-pass` to replay
-the original one-read control with the same questions and judge.
-The other suites retain their existing protocols. If a reader returns an
-empty answer, the runner retries once with a formatting reminder. It keeps
-the original evidence and caches both responses. A second empty answer
-fails the run.
-
-| LongMemEval-S reader | Correct | Accuracy |
-|---|---:|---:|
-| Single pass | 442/500 | 88.40% |
-| `AnswerAt` at `dceb46b` | 444/500 | 88.80% |
-| `AnswerAt` with dated review | 453/500 | 90.60% |
-
-All three runs used identical first-pass evidence and the same judge.
-Dated review gained ten answers and lost one against the previous
-`AnswerAt`. These questions informed development. The comparison measures
-performance on this dataset, with no independent holdout.
+The default runner uses `Bank.Prepare` and the same reading logic as
+`AnswerAt`. Only one packet reaches the reader. The report records that
+packet. Use `--single-pass` to compare with the original `Bank.Evidence`
+and first-pass reader under the same limit. This control excludes the
+older dated retries, which could send multiple evidence packets.
+The cases informed development and have no independent holdout.
 
 ## Caches and spending
 
-Keep `.locomo/responses.sqlite` (512-dimensional Qwen3 vectors, Luna answers and judgments) and `.locomo/bench/ranks.sqlite` (retrieved packets). Packet keys include the retrieval implementation, dependencies, messages, prefix and query. A cold retrieval run can take minutes, especially on BEAM. Dated runs rebuild the bank to exercise the library's retry logic. Both paths reuse cached vectors and model responses.
+Keep `.locomo/responses.sqlite` (512-dimensional Qwen3 vectors, Luna answers and judgments) and `.locomo/bench/ranks.sqlite` (retrieved packets). Packet keys include the retrieval implementation, dependencies, messages, prefix and query. A cold retrieval run can take minutes, especially on BEAM. All runs reuse cached vectors and model responses.
 
 * Default spend is zero. `run --budget 0.05` permits missing reader and judge requests to OpenAI Luna Flex using `OPENAI`.
 * Only add `--fill-embeddings` with a positive budget to buy missing Qwen3 Embedding 8B vectors through `OPENROUTER`. Both keys can come from the environment or local `.env`.
@@ -136,7 +112,7 @@ Copy both `.locomo/bench/<PDF SHA-256>.blocks.json` files with the dataset. Thes
 
 Each account uses one bank for its chats, exceptions and manuals. The single query has an 8,000-token limit including the requester and date. LoCoMo, LongMemEval-S and BEAM use an 8 KiB packet. BEAM scores rubric items and uses normalized Kendall tau-b for event ordering. PrecisionMemBench uses plain Recall and deterministic pass/fail checks.
 
-When a case supplies its own reader instructions, the runner places them between the evidence and the question. The default conversation prompt keeps its original order. The judge receives the same inputs as before.
+When a case supplies its own reader instructions, the runner places them between the evidence and the question. The judge receives the same inputs as before.
 
 On the 114 SupportBench development questions, the two changes interacted. The table compares the same reader text and judge with the implementation at `ebb3d83`.
 

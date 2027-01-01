@@ -3,7 +3,6 @@ package bench
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -11,10 +10,8 @@ import (
 	"os"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/kelindar/memo"
 	"github.com/kelindar/memo/internal/reader"
@@ -48,15 +45,17 @@ func Suites() []string {
 const DefaultEvidence = 8192
 
 type Report struct {
-	EvidenceBytes int
-	Internal      bool `json:",omitempty"`
-	Results       map[string][]Result
-	Calls         int
-	USD           float64
+	EvidenceBytes  int
+	EvidenceTokens int
+	Internal       bool `json:",omitempty"`
+	Results        map[string][]Result
+	Calls          int
+	USD            float64
 }
 
 type Options struct {
 	EvidenceBytes  int
+	EvidenceTokens int
 	Full           bool
 	SinglePass     bool
 	Budget         float64
@@ -76,7 +75,14 @@ func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 	if opts.EvidenceBytes < 1 || opts.EvidenceBytes > 48*1024 {
 		return report, fmt.Errorf("evidence must be between 1 and 49152 bytes")
 	}
-	report.EvidenceBytes = opts.EvidenceBytes
+	if opts.EvidenceTokens < 0 || opts.EvidenceTokens > 8000 {
+		return report, fmt.Errorf("token budget must be between 1 and 8000")
+	}
+	if opts.EvidenceTokens > 0 {
+		report.EvidenceTokens = opts.EvidenceTokens
+	} else {
+		report.EvidenceBytes = opts.EvidenceBytes
+	}
 	var base Scores
 	var err error
 	if !full {
@@ -111,7 +117,7 @@ func Run(ctx context.Context, datasets []string, opts Options) (Report, error) {
 	if !opts.FillEmbeddings {
 		m.routerKey = ""
 	}
-	r := retrieval{ranks, rev, m.vectors, opts.EvidenceBytes}
+	r := retrieval{ranks: ranks, version: rev, embed: m.vectors, limit: opts.EvidenceBytes, tokens: opts.EvidenceTokens, control: opts.SinglePass}
 	if opts.FillEmbeddings && budget > 0 {
 		// Accounts share manuals. Serialize cache fills to avoid paying for them twice.
 		var fill sync.Mutex
@@ -188,16 +194,6 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 	var mu sync.Mutex
 	var rows []Result
 	err = visitHistories(ctx, ds, selected, func(ctx context.Context, h History) error {
-		if !singlePass && h.datedConversation() {
-			results, err := m.dated(ctx, ds, h, r.limit, r.embed)
-			if err != nil {
-				return err
-			}
-			mu.Lock()
-			rows = append(rows, results...)
-			mu.Unlock()
-			return nil
-		}
 		packets, err := r.packets(ctx, h)
 		if err != nil {
 			return err
@@ -210,7 +206,13 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 				break
 			}
 			group.Go(func() error {
-				row, err := m.evaluate(ctx, ds, c, packets[i], judge)
+				var row Result
+				var err error
+				if singlePass {
+					row, err = m.evaluate(ctx, ds, c, packets[i].Text, judge)
+				} else {
+					row, err = m.answer(ctx, ds, c, packets[i], judge)
+				}
 				if err != nil {
 					return fmt.Errorf("%s: %w", c.ID, err)
 				}
@@ -225,66 +227,18 @@ func measure(ctx context.Context, ds string, selected map[string]float64, r retr
 	return rows, err
 }
 
-func (h History) datedConversation() bool {
-	return len(h.Cases) > 0 && !slices.ContainsFunc(h.Cases, func(c Case) bool {
-		return c.Date == "" || c.Instructions != "" || c.Prefix != "" || len(c.Rubric) > 0
-	})
-}
-
 const answerFormat = "\nReturn a non-empty string in the answer field, including when abstaining."
 
-// Explicit question dates let the public reader resolve updates and retries.
-// Keep the original packet in the report for comparison with the single pass.
-func (m *models) dated(ctx context.Context, ds string, h History, limit int, embed memo.EmbedBatchFunc) ([]Result, error) {
-	var first string
-	generate := memo.GenerateFunc(func(ctx context.Context, prompt string) (string, error) {
-		if first == "" {
-			first = prompt
-		}
-		raw, err := m.generate(ctx, prompt)
-		if err != nil {
-			return "", err
-		}
-		// Even an explicit abstention must supply the string required by AnswerAt.
-		if strings.HasPrefix(prompt, reader.Read) || strings.HasPrefix(prompt, reader.Reason) || strings.HasPrefix(prompt, reader.Nearby) {
-			var reply struct{ Answer string }
-			if json.Unmarshal([]byte(raw), &reply) == nil && strings.TrimSpace(reply.Answer) == "" {
-				return m.generate(ctx, prompt+answerFormat)
-			}
-		}
-		return raw, nil
-	})
-	bank, closeBank, err := openBank(ctx, embed, generate)
+func (m *models) answer(ctx context.Context, ds string, c Case, p memo.Reading, judge string) (Result, error) {
+	if len(c.Rubric) > 0 {
+		p.Text = strings.TrimPrefix(p.Text, "[1970-01-01]\n")
+		p.Focused = strings.TrimPrefix(p.Focused, "[1970-01-01]\n")
+	}
+	q := reader.Input{Question: c.Question, Date: c.Date, Instructions: strings.TrimSuffix(c.Instructions, "\n"), Evidence: reader.Evidence(p)}
+	answer, packet, err := q.Answer(ctx, m.ask)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
-	defer closeBank()
-	for i, ms := range h.Messages {
-		if err := bank.Record(ctx, strconv.Itoa(i), ms); err != nil {
-			return nil, err
-		}
-	}
-	var rows []Result
-	for _, c := range h.Cases {
-		at, err := time.Parse(time.DateOnly, c.Date)
-		if err != nil {
-			return nil, err
-		}
-		first = ""
-		answer, err := bank.AnswerAt(ctx, c.Question, at, limit)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", c.ID, err)
-		}
-		suffix := strings.TrimPrefix(c.readerPrompt(""), reader.Read)
-		packet := strings.TrimSuffix(strings.TrimPrefix(first, reader.Read), suffix)
-		if packet == "" || len(packet) > limit || c.readerPrompt(packet) != first {
-			return nil, fmt.Errorf("%s: invalid first reading", c.ID)
-		}
-		score, err := m.grade(ctx, ds, c, answer)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, Result{ID: c.ID, Kind: c.Kind, Category: c.Category, Question: c.Question, Packet: packet, Answer: answer, Score: score})
-	}
-	return rows, nil
+	row := Result{Kind: c.Kind, ID: c.ID, Question: c.Question, Category: c.Category, Packet: packet, Answer: answer}
+	return m.scoreAnswer(ctx, ds, c, row, judge)
 }

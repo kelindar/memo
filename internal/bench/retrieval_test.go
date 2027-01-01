@@ -11,6 +11,7 @@ import (
 	"github.com/kelindar/memo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tiktoken-go/tokenizer"
 )
 
 func TestVectorCache(t *testing.T) {
@@ -56,12 +57,27 @@ func TestPacketLimit(t *testing.T) {
 	large, err := r.packets(t.Context(), h)
 	require.NoError(t, err)
 	require.Len(t, large, 1)
-	assert.Greater(t, len(large[0]), 256)
+	assert.Greater(t, len(large[0].Text), 256)
 	r.limit = 256
 	small, err := r.packets(t.Context(), h)
 	require.NoError(t, err)
 	require.Len(t, small, 1)
-	assert.LessOrEqual(t, len(small[0]), 256)
+	assert.LessOrEqual(t, len(small[0].Text), 256)
+	r.tokens = 80
+	r.limit = DefaultEvidence
+	enc, err := tokenizer.Get(tokenizer.O200kBase)
+	require.NoError(t, err)
+	for _, control := range []bool{true, false} {
+		r.control = control
+		packets, err := r.packets(t.Context(), h)
+		require.NoError(t, err)
+		n, err := enc.Count(packets[0].Text)
+		require.NoError(t, err)
+		require.Positive(t, n)
+		require.LessOrEqual(t, n, r.tokens)
+		require.Equal(t, !control, packets[0].Documents)
+	}
+	r.tokens = 0
 	r.embed = nil
 	r.limit = DefaultEvidence
 	again, err := r.packets(t.Context(), h)

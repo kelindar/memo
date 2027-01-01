@@ -30,7 +30,7 @@ func Baseline() (Scores, error) {
 
 // Freeze is explicit so a candidate can never change its own comparison set.
 func (r Report) Freeze() error {
-	if r.EvidenceBytes != 0 && r.EvidenceBytes != DefaultEvidence {
+	if r.EvidenceTokens != 0 || r.EvidenceBytes != 0 && r.EvidenceBytes != DefaultEvidence {
 		return fmt.Errorf("baseline requires the default evidence budget")
 	}
 	if !r.Full() || len(r.Results) != len(sizes) {

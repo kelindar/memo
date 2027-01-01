@@ -27,7 +27,7 @@ func TestRealTalk(t *testing.T) {
 	assert.Equal(t, "chat/1", c.ID)
 	assert.Equal(t, 2, c.Category)
 	assert.NotContains(t, c.readerPrompt("packet"), "secret")
-	assert.False(t, h.datedConversation())
+	assert.Empty(t, c.Date)
 	m := testModels(t, 0)
 	for prompt, reply := range map[string]string{
 		c.readerPrompt("packet"):                          `{"answer":"here"}`,

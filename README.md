@@ -16,7 +16,7 @@ to answer questions about them.
 - **[Embedding-only writes](#quick-start)** preserve each message verbatim and embed related sentences together.
 - **[Hybrid search](#retrieval)** combines vector similarity and keyword matches.
 - **[Context limits](#retrieval)** let you set a byte or token budget for evidence.
-- **[Question answering](#answering-questions)** can revisit nearby messages or search for missing details.
+- **[Question answering](#answering-questions)** uses one evidence packet and can check the answer against its notes.
 
 <p align="center">
   <picture>
@@ -125,8 +125,7 @@ fmt.Println(text)
 Pass `nil` to count bytes. By default, Memo searches once. You can pass
 additional search phrases after the counter to retrieve more reference
 passages. Each phrase adds one embedding and one search. When all speakers
-participate in conversations, Memo uses the first pass of `Answer` and
-skips the additional searches.
+participate in conversations, Memo balances speakers and skips the additional searches.
 
 Small sources can appear in full even when unrelated to the query.
 [Completeness](SPEC.md#mixed-evidence) applies only to the speaker's
@@ -147,13 +146,10 @@ fmt.Println(answer)
 
 Use `bank.AnswerAt(ctx, question, at, 8<<10)` for questions relative to a
 specific date. Memo uses the calendar date in the supplied time zone.
-When the reader provides notes, Memo checks for later updates to a fact.
-If the reader abstains, Memo can compare its notes with a second answer.
 
-A zero byte limit defaults to 8 KiB **per reading**. Evidence includes
-dates, speakers and any draft. The question, instructions and output are
-extra. One answer can use up to four generation calls and three query
-embeddings. See [answer routing](SPEC.md#answer-routing).
+A zero limit gives the reader 8 KiB of evidence, including dates and speaker
+names. Each answer uses one query embedding and up to three generation
+calls. Only one call sees the retrieved messages. See [answer routing](SPEC.md#answer-routing).
 
 ## Storage
 

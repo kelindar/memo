@@ -87,30 +87,30 @@ type retrieval struct {
 	version []byte
 	embed   memo.EmbedBatchFunc
 	limit   int
+	tokens  int
+	control bool
 }
 
-func (r retrieval) packets(ctx context.Context, h History) ([]string, error) {
+func (r retrieval) packets(ctx context.Context, h History) ([]memo.Reading, error) {
 	hash := sha256.New()
 	hash.Write(r.version)
-	if r.limit != DefaultEvidence {
-		fmt.Fprintf(hash, "bytes=%d\n", r.limit)
-	}
+	fmt.Fprintf(hash, "bytes=%d tokens=%d control=%t\n", r.limit, r.tokens, r.control)
 	if err := json.NewEncoder(hash).Encode(h.Messages); err != nil {
 		return nil, err
 	}
 	prefix := hash.Sum(nil)
 	var bank *memo.Bank
-	packets := make([]string, len(h.Cases))
+	packets := make([]memo.Reading, len(h.Cases))
 	for i, c := range h.Cases {
 		key := sha256.Sum256(append(prefix, c.Prefix+"\x00"+c.Question...))
 		var blob []byte
 		err := r.ranks.QueryRowContext(ctx, "SELECT value FROM rankings WHERE key=?", key[:]).Scan(&blob)
 		if err == nil {
-			var row struct{ Packet string }
+			var row memo.Reading
 			if err = json.Unmarshal(blob, &row); err != nil {
 				return nil, err
 			}
-			packets[i] = row.Packet
+			packets[i] = row
 			continue
 		}
 		if err != sql.ErrNoRows {
@@ -132,7 +132,7 @@ func (r retrieval) packets(ctx context.Context, h History) ([]string, error) {
 		limit := r.limit
 		var count func(string) int
 		var countErr error
-		if c.Prefix != "" {
+		if r.tokens > 0 || c.Prefix != "" {
 			enc, err := tokenizer.Get(tokenizer.O200kBase)
 			if err != nil {
 				return nil, err
@@ -144,24 +144,42 @@ func (r retrieval) packets(ctx context.Context, h History) ([]string, error) {
 				}
 				return n
 			}
-			limit = 7988 - count(c.Prefix)
+			limit = r.tokens
+			if limit == 0 {
+				limit = 8000
+			}
+			limit -= 12 + count(c.Prefix)
 		}
-		packet, err := bank.Evidence(ctx, c.Question, limit, count)
+		var row memo.Reading
+		if r.control {
+			row.Text, err = bank.Evidence(ctx, c.Question, limit, count)
+		} else {
+			row, err = bank.Prepare(ctx, c.Question, limit, count)
+		}
 		if err != nil {
 			return nil, err
 		}
-		packet = c.Prefix + packet
-		if packet == c.Prefix || (count == nil && len(packet) > r.limit) || (count != nil && count(packet) > 8000) {
+		valid := func(s string) bool {
+			if s == "" {
+				return false
+			}
+			if count == nil {
+				return len(s) <= limit
+			}
+			return count(c.Prefix+s) <= limit+12+count(c.Prefix)
+		}
+		if !valid(row.Text) || row.Focused != "" && !valid(row.Focused) {
 			return nil, fmt.Errorf("%s: invalid evidence size", c.ID)
 		}
 		if countErr != nil {
 			return nil, countErr
 		}
-		packets[i] = packet
-		blob, err = json.Marshal(struct {
-			Packet string
-			Bytes  int
-		}{packet, len(packet)})
+		row.Text = c.Prefix + row.Text
+		if row.Focused != "" {
+			row.Focused = c.Prefix + row.Focused
+		}
+		packets[i] = row
+		blob, err = json.Marshal(row)
 		if err != nil {
 			return nil, err
 		}

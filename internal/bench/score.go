@@ -62,7 +62,6 @@ func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge 
 		return row, err
 	}
 	if strings.TrimSpace(reply.Answer) == "" {
-
 		if err := m.ask(ctx, prompt+answerFormat, &reply); err != nil {
 			return row, err
 		}
@@ -70,8 +69,12 @@ func (m *models) evaluate(ctx context.Context, ds string, c Case, packet, judge 
 			return row, fmt.Errorf("empty answer")
 		}
 	}
-	var err error
 	row.Answer = reply.Answer
+	return m.scoreAnswer(ctx, ds, c, row, judge)
+}
+
+func (m *models) scoreAnswer(ctx context.Context, ds string, c Case, row Result, judge string) (Result, error) {
+	var err error
 	switch ds {
 	case "realtalk":
 		var grade struct{ Score *float64 }
@@ -136,8 +139,11 @@ func (m *models) beamScore(ctx context.Context, c Case, answer, base string) (fl
 	used := make([]bool, len(c.Rubric))
 	lines := strings.Split(answer, "\n")
 	for i, line := range lines {
-		matched := false
+		// Only the first unused matching criterion can affect this line.
 		for j, criterion := range c.Rubric {
+			if used[j] {
+				continue
+			}
 			var v struct{ Same *bool }
 			if err := m.ask(ctx, eventPrompt(criterion, line), &v); err != nil {
 				return 0, err
@@ -145,9 +151,10 @@ func (m *models) beamScore(ctx context.Context, c Case, answer, base string) (fl
 			if v.Same == nil {
 				return 0, fmt.Errorf("missing event judgment")
 			}
-			if !matched && !used[j] && *v.Same {
-				used[j], matched = true, true
+			if *v.Same {
+				used[j] = true
 				lines[i] = criterion
+				break
 			}
 		}
 	}
