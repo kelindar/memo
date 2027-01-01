@@ -45,6 +45,36 @@ func TestReaderAbstainsOnce(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+func TestDatedReading(t *testing.T) {
+	for _, mode := range []string{"direct", "reason"} {
+		t.Run(mode, func(t *testing.T) {
+			q := Input{Question: "¿Dónde?", Date: "2026-06-01", Evidence: Evidence{Compact: true, Text: "Paquete único"}}
+			var prompts []string
+			got, packet, err := q.Answer(t.Context(), func(_ context.Context, prompt string, target any) error {
+				prompts = append(prompts, prompt)
+				switch len(prompts) {
+				case 1:
+					return json.Unmarshal([]byte(`{"mode":"`+mode+`"}`), target)
+				case 2:
+					return json.Unmarshal([]byte(`{"answer":"No sé","notes":["Madrid"],"abstain":true}`), target)
+				default:
+					return json.Unmarshal([]byte(`{"replacement":"Probablemente Madrid"}`), target)
+				}
+			})
+			require.NoError(t, err)
+			require.Equal(t, "Probablemente Madrid", got)
+			require.Equal(t, q.Text, packet)
+			require.Len(t, prompts, 3)
+			require.Equal(t, datedPrompt+q.Question, prompts[0])
+			require.Contains(t, prompts[1], q.Text)
+			require.Contains(t, prompts[1], map[string]string{"direct": Read, "reason": Reason}[mode])
+			require.NotContains(t, prompts[2], q.Text)
+			require.Contains(t, prompts[2], datedReview)
+			require.Contains(t, prompts[2], "Madrid")
+		})
+	}
+}
+
 func TestDatedCorrection(t *testing.T) {
 	for _, tc := range []struct{ before, after, want string }{
 		{"12", "18", "18"},
